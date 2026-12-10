@@ -193,3 +193,13 @@ outputs/
 
 # 自用脚本的运行日志与诊断产物（统一归档，不入库）
 self_scripts/_logs/
+
+# joint_space_guard：只入库分析脚本、viz 模板与结论 json；图/生成的 HTML/三方库不入库
+self_scripts/b601_single/inference/tools/joint_space_guard/figs/*.png
+self_scripts/b601_single/inference/tools/joint_space_guard/figs/*.gif
+self_scripts/b601_single/inference/tools/joint_space_guard/viz/workspace_3d.html
+self_scripts/b601_single/inference/tools/joint_space_guard/viz/workspace_3d_lite.html
+self_scripts/b601_single/inference/tools/joint_space_guard/viz/vendor/
+
+# Trae HTML 分享包（工具临时产物）
+/.trae-html-share-packages/
