@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>B601 Coffee · 3D 空间可视化</title>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:rgba(14,19,28,.88); --line:#263244; --fg:#e6edf7;
+    --muted:#8b9bb4; --accent:#ffd166;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
+  #c{position:fixed;inset:0;width:100%;height:100%;display:block}
+  #topbar{position:fixed;top:0;left:0;right:0;z-index:10;padding:8px 12px;
+    background:linear-gradient(180deg,rgba(11,14,20,.96),rgba(11,14,20,.78));
+    border-bottom:1px solid var(--line);backdrop-filter:blur(8px)}
+  .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:3px 0}
+  .title{font-weight:700;font-size:14px;letter-spacing:.3px;color:#fff;margin-right:6px}
+  .tabs{display:flex;gap:4px}
+  button,.tab,select{font:inherit;color:var(--fg);background:#151d2a;border:1px solid var(--line);
+    border-radius:6px;padding:5px 10px;cursor:pointer}
+  button:hover,.tab:hover,select:hover{border-color:#3b4c66;background:#1a2434}
+  .tab.active{background:#243552;border-color:#4d6fa8;color:#fff}
+  label{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
+  input[type=checkbox]{accent-color:#5b8def}
+  input[type=range]{width:min(46vw,560px);accent-color:#5b8def}
+  .small{font-size:12px}
+  .sep{width:1px;height:16px;background:var(--line);margin:0 4px}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+  #hud{position:fixed;left:12px;bottom:12px;z-index:10;background:var(--panel);
+    border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:12px;
+    line-height:1.65;min-width:330px;max-width:min(92vw,620px);white-space:pre-wrap;
+    box-shadow:0 8px 24px rgba(0,0,0,.35)}
+  #hud b{color:#fff}
+  #hud .k{color:var(--muted)}
+  #hint{position:fixed;right:12px;bottom:12px;z-index:10;color:var(--muted);font-size:11px;
+    text-align:right;line-height:1.6;pointer-events:none}
+  #err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;
+    background:var(--bg);color:#ff8a8a;font-size:14px;z-index:99;padding:30px;text-align:center}
+  .mono{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="topbar">
+  <div class="row">
+    <div class="title">B601 Coffee · 3D 空间可视化</div>
+    <div class="tabs">
+      <button class="tab active" data-view="cart">笛卡尔空间</button>
+      <button class="tab" data-view="joint">关节空间 PCA</button>
+    </div>
+    <button id="resetView">重置视角</button>
+    <span class="sep"></span>
+    <label class="small">点大小 <input id="ptSize" type="range" min="0.5" max="3" step="0.1" value="1" style="width:90px"></label>
+  </div>
+  <div class="row">
+    <label>Episode <select id="epSel"></select></label>
+    <button id="playBtn">暂停</button>
+    <input id="frameSlider" type="range" min="0" max="0" value="0">
+    <span id="frameLabel" class="mono" style="font-size:12px;color:var(--muted)">0 / 0</span>
+    <label>速度 <select id="speedSel">
+      <option value="0.25">0.25x</option>
+      <option value="0.5">0.5x</option>
+      <option value="1" selected>1x</option>
+      <option value="2">2x</option>
+      <option value="4">4x</option>
+    </select></label>
+  </div>
+  <div class="row small" id="taskFilters"></div>
+  <div class="row small">
+    <label><input type="checkbox" id="cbCloud" checked> 示教点云</label>
+    <label><input type="checkbox" id="cbAllTraj"> 所有轨迹</label>
+    <label><input type="checkbox" id="cbArm" checked> 机械臂</label>
+    <label><input type="checkbox" id="cbTrail" checked> 当前轨迹</label>
+    <label><input type="checkbox" id="cbBox" checked> 全局包络盒</label>
+  </div>
+</div>
+
+<div id="hud">
+  <div id="hudTitle"><b>加载中…</b></div>
+  <div id="hudQ" class="mono"></div>
+  <div id="hudEE" class="mono"></div>
+  <div id="hudMeta" class="mono"></div>
+</div>
+
+<div id="hint">左键旋转 · 右键平移 · 滚轮缩放<br>空格 播放/暂停 · ←/→ 单帧</div>
+<div id="err"></div>
+<script>
+  window.addEventListener('error', function (e) {
+    var el = document.getElementById('err');
+    if (el) {
+      el.style.display = 'flex';
+      var stack = e.error && e.error.stack ? e.error.stack.split('\n').slice(0, 4).join('\n') : '';
+      el.textContent = 'JS 错误：' + (e.message || e.error || '未知错误') + (stack ? '\n\n' + stack : '');
+    }
+  });
+</script>
+
+<script type="application/json" id="meta">__META_JSON__</script>
+<script type="application/json" id="b64">__B64_JSON__</script>
+<!--THREE_JS-->
+<!--ORBIT_JS-->
+<script>
+'use strict';
+(function () {
+  const META = JSON.parse(document.getElementById('meta').textContent);
+  const B64 = JSON.parse(document.getElementById('b64').textContent);
+  const TASKS = META.tasks;
+  const EPISODES = META.episodes;
+  const N = META.n_frames;
+
+  function showError(msg) {
+    const el = document.getElementById('err');
+    el.style.display = 'flex';
+    el.textContent = msg;
+  }
+  function fail(msg) {
+    showError(msg);
+    throw new Error(msg);
+  }
+  window.addEventListener('error', (e) => {
+    if (e.error) console.error(e.error);
+    const stack = e.error && e.error.stack ? e.error.stack.split('\n').slice(0, 4).join('\n') : '';
+    showError('JS 错误：' + (e.message || e.error || '未知错误') + (stack ? '\n\n' + stack : ''));
+  });
+  if (!window.THREE) fail('Three.js 未加载');
+  if (!THREE.OrbitControls) fail('OrbitControls 未加载');
+
+  // 预览器/浏览器没有 WebGL 时给明确提示，而不是停在“加载中…”
+  const glProbe = document.createElement('canvas');
+  if (!(glProbe.getContext('webgl2') || glProbe.getContext('webgl'))) {
+    fail('当前浏览器或预览器不支持 WebGL。请用 Chrome / Edge 直接打开这个 HTML 文件。');
+  }
+
+  // ---------------- data decode ----------------
+  function b64ToInt16(b64) {
+    const bin = atob(b64);
+    const n = bin.length;
+    const bytes = new Uint8Array(n);
+    for (let i = 0; i < n; i++) bytes[i] = bin.charCodeAt(i);
+    return new Int16Array(bytes.buffer, 0, n >> 1);
+  }
+  const jointsI = b64ToInt16(B64.joints);   // policy degrees * 100
+  const eeI = b64ToInt16(B64.ee);           // meters * 1000
+  if (jointsI.length !== N * 7) fail('joint 数据长度不符：' + jointsI.length);
+  if (eeI.length !== N * 3) fail('ee 数据长度不符：' + eeI.length);
+  console.log('[viz] decoded', N, 'frames', jointsI.length, eeI.length);
+
+  const eeAll = new Float32Array(N * 3);
+  for (let i = 0; i < N * 3; i++) eeAll[i] = eeI[i] / 1000;
+
+  const frameTask = new Uint8Array(N);
+  const taskFrames = TASKS.map(() => []);
+  EPISODES.forEach(e => {
+    frameTask.fill(e.task, e.start, e.start + e.len);
+    for (let i = 0; i < e.len; i++) taskFrames[e.task].push(e.start + i);
+  });
+
+  // ---------------- PCA projection ----------------
+  const pca = META.pca;
+  const pcAll = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const o = i * 7;
+    const z0 = (jointsI[o] / 100 - pca.mean[0]) / pca.std[0];
+    const z1 = (jointsI[o + 1] / 100 - pca.mean[1]) / pca.std[1];
+    const z2 = (jointsI[o + 2] / 100 - pca.mean[2]) / pca.std[2];
+    const z3 = (jointsI[o + 3] / 100 - pca.mean[3]) / pca.std[3];
+    const z4 = (jointsI[o + 4] / 100 - pca.mean[4]) / pca.std[4];
+    const z5 = (jointsI[o + 5] / 100 - pca.mean[5]) / pca.std[5];
+    const z6 = (jointsI[o + 6] / 100 - pca.mean[6]) / pca.std[6];
+    const z = [z0, z1, z2, z3, z4, z5, z6];
+    for (let k = 0; k < 3; k++) {
+      const b = pca.basis[k];
+      pcAll[i * 3 + k] = b[0] * z0 + b[1] * z1 + b[2] * z2 + b[3] * z3 +
+                         b[4] * z4 + b[5] * z5 + b[6] * z6;
+    }
+  }
+
+  console.log('[viz] pca ready');
+
+  // ---------------- three.js base ----------------
+  const canvas = document.getElementById('c');
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+  } catch (e) {
+    fail('WebGL 初始化失败：' + (e.message || e));
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setClearColor(0x0b0e14, 1);
+
+  const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.001, 200);
+  camera.up.set(0, 0, 1);
+  const controls = new THREE.OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.screenSpacePanning = true;
+  controls.rotateSpeed = 0.8;
+  controls.zoomSpeed = 0.9;
+
+  function makeScene() {
+    const s = new THREE.Scene();
+    s.background = new THREE.Color(0x0b0e14);
+    s.add(new THREE.AmbientLight(0xffffff, 0.78));
+    const d1 = new THREE.DirectionalLight(0xffffff, 0.95); d1.position.set(1.2, -1.0, 2.0); s.add(d1);
+    const d2 = new THREE.DirectionalLight(0x88aaff, 0.35); d2.position.set(-1.5, 1.0, 0.8); s.add(d2);
+    return s;
+  }
+  const cartScene = makeScene();
+  const jointScene = makeScene();
+
+  function makeGrid(scene, size, divisions, center) {
+    const g = new THREE.GridHelper(size, divisions, 0x3a4a63, 0x1d2635);
+    g.rotation.x = Math.PI / 2;
+    g.position.set(center.x, center.y, center.z);
+    g.material.transparent = true;
+    g.material.opacity = 0.55;
+    scene.add(g);
+    return g;
+  }
+
+  function makeAxes(scene, len) {
+    const a = new THREE.AxesHelper(len);
+    a.position.set(0, 0, 0);
+    scene.add(a);
+    return a;
+  }
+
+  // ---------------- point clouds / trajectories ----------------
+  function makePoints(scene, posAll, idx, color, size, opacity) {
+    const arr = new Float32Array(idx.length * 3);
+    for (let k = 0; k < idx.length; k++) {
+      const gi = idx[k];
+      arr[k * 3] = posAll[gi * 3];
+      arr[k * 3 + 1] = posAll[gi * 3 + 1];
+      arr[k * 3 + 2] = posAll[gi * 3 + 2];
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    g.computeBoundingSphere();
+    const m = new THREE.PointsMaterial({
+      color: new THREE.Color(color), size, sizeAttenuation: true,
+      transparent: true, opacity, depthWrite: false
+    });
+    const p = new THREE.Points(g, m);
+    p.frustumCulled = false;
+    scene.add(p);
+    return p;
+  }
+
+  function makeAllTrajectories(scene, posAll, taskIdx, color) {
+    const eps = EPISODES.filter(e => e.task === taskIdx);
+    let segs = 0;
+    eps.forEach(e => { segs += Math.max(0, e.len - 1); });
+    const arr = new Float32Array(segs * 6);
+    let w = 0;
+    eps.forEach(e => {
+      for (let i = 1; i < e.len; i++) {
+        const a = (e.start + i - 1) * 3;
+        const b = (e.start + i) * 3;
+        arr[w++] = posAll[a]; arr[w++] = posAll[a + 1]; arr[w++] = posAll[a + 2];
+        arr[w++] = posAll[b]; arr[w++] = posAll[b + 1]; arr[w++] = posAll[b + 2];
+      }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    g.computeBoundingSphere();
+    const m = new THREE.LineBasicMaterial({
+      color: new THREE.Color(color), transparent: true, opacity: 0.16, depthWrite: false
+    });
+    const l = new THREE.LineSegments(g, m);
+    l.frustumCulled = false;
+    scene.add(l);
+    return l;
+  }
+
+  function makeTrail(scene, color) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3));
+    const m = new THREE.LineBasicMaterial({ color: new THREE.Color(color), linewidth: 2 });
+    const l = new THREE.Line(g, m);
+    l.frustumCulled = false;
+    scene.add(l);
+    return l;
+  }
+
+  function makeMarker(scene, color, radius) {
+    const m = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 18, 14),
+      new THREE.MeshStandardMaterial({ color: new THREE.Color(color), emissive: new THREE.Color(color), emissiveIntensity: 0.65, roughness: 0.35 })
+    );
+    m.frustumCulled = false;
+    scene.add(m);
+    return m;
+  }
+
+  const cartPoints = [], cartLines = [], jointPoints = [], jointLines = [];
+  TASKS.forEach((t, ti) => {
+    cartPoints.push(makePoints(cartScene, eeAll, taskFrames[ti], t.color, 0.0034, 0.50));
+    jointPoints.push(makePoints(jointScene, pcAll, taskFrames[ti], t.color, 0.035, 0.50));
+    cartLines.push(makeAllTrajectories(cartScene, eeAll, ti, t.color));
+    jointLines.push(makeAllTrajectories(jointScene, pcAll, ti, t.color));
+  });
+
+  const cartTrail = makeTrail(cartScene, 0xffd166);
+  const jointTrail = makeTrail(jointScene, 0xffd166);
+  const cartMarker = makeMarker(cartScene, 0xffd166, 0.009);
+  const jointMarker = makeMarker(jointScene, 0xffd166, 0.045);
+
+  // global envelope box
+  const boxCfg = META.cart_box;
+  const bbox = new THREE.Box3(
+    new THREE.Vector3(boxCfg.min[0], boxCfg.min[1], boxCfg.min[2]),
+    new THREE.Vector3(boxCfg.max[0], boxCfg.max[1], boxCfg.max[2])
+  );
+  const boxHelper = new THREE.Box3Helper(bbox, 0x4f6a8f);
+  boxHelper.material.transparent = true;
+  boxHelper.material.opacity = 0.50;
+  cartScene.add(boxHelper);
+
+  makeGrid(cartScene, 1.5, 30, new THREE.Vector3(0.30, 0.20, 0.0));
+  makeAxes(cartScene, 0.18);
+
+  // ---------------- arm skeleton ----------------
+  const URDF = META.urdf_chain;
+  if (!Array.isArray(URDF) || !URDF.length) fail('URDF chain 数据缺失（META.urdf_chain）');
+  const V0 = new THREE.Vector3(0, 1, 0);
+  const armGroup = new THREE.Group();
+  cartScene.add(armGroup);
+
+  const linkMat = new THREE.MeshStandardMaterial({ color: 0x9fb4ff, metalness: 0.25, roughness: 0.45 });
+  const jointMat = new THREE.MeshStandardMaterial({ color: 0xffa94d, emissive: 0x5a2d00, emissiveIntensity: 0.35, roughness: 0.4 });
+  const linkMeshes = [];
+  for (let i = 0; i < 7; i++) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0065, 1, 10), linkMat);
+    m.frustumCulled = false;
+    armGroup.add(m);
+    linkMeshes.push(m);
+  }
+  const jointSpheres = [];
+  for (let i = 0; i < 8; i++) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(i === 0 ? 0.018 : 0.011, 14, 10), jointMat);
+    m.frustumCulled = false;
+    armGroup.add(m);
+    jointSpheres.push(m);
+  }
+  const basePlate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.09, 0.09, 0.012),
+    new THREE.MeshStandardMaterial({ color: 0x59677f, metalness: 0.3, roughness: 0.55 })
+  );
+  basePlate.position.set(0, 0, 0.006);
+  armGroup.add(basePlate);
+
+  const toolLineGeom = new THREE.BufferGeometry();
+  toolLineGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  const toolLine = new THREE.Line(toolLineGeom, new THREE.LineBasicMaterial({ color: 0x5fe1ff }));
+  toolLine.frustumCulled = false;
+  armGroup.add(toolLine);
+
+  function rpyMat(r, p, y) {
+    const cr = Math.cos(r), sr = Math.sin(r);
+    const cp = Math.cos(p), sp = Math.sin(p);
+    const cy = Math.cos(y), sy = Math.sin(y);
+    return new THREE.Matrix4().set(
+      cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr, 0,
+      sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr, 0,
+      -sp, cp * sr, cp * cr, 0,
+      0, 0, 0, 1
+    );
+  }
+
+  function fk(qDeg) {
+    // policy 角度 -> 电机弧度
+    const q = qDeg.map(v => -v * Math.PI / 180);
+    const M = new THREE.Matrix4();
+    const pts = [new THREE.Vector3(0, 0, 0)];
+    let qi = 0;
+    for (const j of URDF) {
+      const O = rpyMat(j.rpy[0], j.rpy[1], j.rpy[2]);
+      O.setPosition(j.xyz[0], j.xyz[1], j.xyz[2]);
+      M.multiply(O);
+      if (j.type === 'revolute') {
+        const axis = new THREE.Vector3(j.axis[0], j.axis[1], j.axis[2]).normalize();
+        M.multiply(new THREE.Matrix4().makeRotationAxis(axis, q[qi++]));
+      }
+      pts.push(new THREE.Vector3().setFromMatrixPosition(M));
+    }
+    return { pts, M };
+  }
+
+  function setCylinder(mesh, a, b) {
+    const d = b.clone().sub(a);
+    const len = d.length();
+    if (len < 1e-7) { mesh.visible = false; return; }
+    mesh.visible = true;
+    mesh.position.copy(a).addScaledVector(d, 0.5);
+    mesh.quaternion.setFromUnitVectors(V0, d.clone().normalize());
+    mesh.scale.set(1, len, 1);
+  }
+
+  function updateArm(fkRes) {
+    const pts = fkRes.pts;
+    for (let i = 0; i < 7; i++) setCylinder(linkMeshes[i], pts[i], pts[i + 1]);
+    for (let i = 0; i < 8; i++) jointSpheres[i].position.copy(pts[i]);
+    const zAxis = new THREE.Vector3().setFromMatrixColumn(fkRes.M, 2).normalize();
+    const p0 = pts[7].clone();
+    const p1 = p0.clone().addScaledVector(zAxis, 0.055);
+    const a = toolLine.geometry.attributes.position;
+    a.setXYZ(0, p0.x, p0.y, p0.z);
+    a.setXYZ(1, p1.x, p1.y, p1.z);
+    a.needsUpdate = true;
+  }
+
+  // ---------------- state / UI ----------------
+  const state = { view: 'cart', epIndex: 0, frame: 0, playing: true, speed: 1 };
+  let curEp = EPISODES[0];
+
+  const epSel = document.getElementById('epSel');
+  const playBtn = document.getElementById('playBtn');
+  const frameSlider = document.getElementById('frameSlider');
+  const frameLabel = document.getElementById('frameLabel');
+  const speedSel = document.getElementById('speedSel');
+  const cbCloud = document.getElementById('cbCloud');
+  const cbAllTraj = document.getElementById('cbAllTraj');
+  const cbArm = document.getElementById('cbArm');
+  const cbTrail = document.getElementById('cbTrail');
+  const cbBox = document.getElementById('cbBox');
+  const hudTitle = document.getElementById('hudTitle');
+  const hudQ = document.getElementById('hudQ');
+  const hudEE = document.getElementById('hudEE');
+  const hudMeta = document.getElementById('hudMeta');
+
+  EPISODES.forEach((e, i) => {
+    const o = document.createElement('option');
+    o.value = i;
+    o.textContent = `#${e.ep}  ${e.taskId}  ${e.len}f`;
+    epSel.appendChild(o);
+  });
+
+  const taskFilterBoxes = [];
+  const tf = document.getElementById('taskFilters');
+  TASKS.forEach((t, ti) => {
+    const lab = document.createElement('label');
+    lab.innerHTML = `<input type="checkbox" data-task="${ti}" checked><span class="dot" style="background:${t.color}"></span>${t.id} ${t.name}`;
+    tf.appendChild(lab);
+    taskFilterBoxes.push(lab.querySelector('input'));
+  });
+
+  function setTrailPositions(line, posAll, ep) {
+    const arr = new Float32Array(ep.len * 3);
+    for (let i = 0; i < ep.len; i++) {
+      const gi = (ep.start + i) * 3;
+      arr[i * 3] = posAll[gi];
+      arr[i * 3 + 1] = posAll[gi + 1];
+      arr[i * 3 + 2] = posAll[gi + 2];
+    }
+    const g = line.geometry;
+    g.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    g.setDrawRange(0, 1);
+    g.computeBoundingSphere();
+  }
+
+  function qAt(gi) {
+    const o = gi * 7;
+    return [jointsI[o] / 100, jointsI[o + 1] / 100, jointsI[o + 2] / 100,
+            jointsI[o + 3] / 100, jointsI[o + 4] / 100, jointsI[o + 5] / 100,
+            jointsI[o + 6] / 100];
+  }
+
+  function setEpisode(i) {
+    state.epIndex = i;
+    curEp = EPISODES[i];
+    state.frame = 0;
+    frameSlider.min = 0;
+    frameSlider.max = Math.max(0, curEp.len - 1);
+    frameSlider.value = 0;
+    setTrailPositions(cartTrail, eeAll, curEp);
+    setTrailPositions(jointTrail, pcAll, curEp);
+    updateFrame();
+  }
+
+  function fmt(v, n) { return v.toFixed(n); }
+
+  function updateFrame() {
+    const ep = curEp;
+    if (state.frame >= ep.len) state.frame = 0;
+    if (state.frame < 0) state.frame = ep.len - 1;
+    const gi = ep.start + state.frame;
+    const q = qAt(gi);
+    const ex = eeAll[gi * 3], ey = eeAll[gi * 3 + 1], ez = eeAll[gi * 3 + 2];
+    const px = pcAll[gi * 3], py = pcAll[gi * 3 + 1], pz = pcAll[gi * 3 + 2];
+
+    cartMarker.position.set(ex, ey, ez);
+    jointMarker.position.set(px, py, pz);
+    cartTrail.geometry.setDrawRange(0, state.frame + 1);
+    jointTrail.geometry.setDrawRange(0, state.frame + 1);
+
+    const fkRes = fk(q);
+    updateArm(fkRes);
+    const zAxis = new THREE.Vector3().setFromMatrixColumn(fkRes.M, 2).normalize();
+    const approach = Math.acos(Math.min(1, Math.max(-1, zAxis.z))) * 180 / Math.PI;
+
+    let stepMm = 0;
+    if (state.frame > 0) {
+      const gp = (gi - 1) * 3;
+      const dx = ex - eeAll[gp], dy = ey - eeAll[gp + 1], dz = ez - eeAll[gp + 2];
+      stepMm = Math.sqrt(dx * dx + dy * dy + dz * dz) * 1000;
+    }
+
+    hudTitle.innerHTML = `<b>#${ep.ep}</b>  ${ep.taskId}  ${ep.name}   <span class="k">frame</span> ${state.frame}/${ep.len - 1}`;
+    hudQ.textContent = `q(°)  pan ${fmt(q[0], 1)}  lift ${fmt(q[1], 1)}  elbow ${fmt(q[2], 1)}\n` +
+                       `      wflex ${fmt(q[3], 1)}  wyaw ${fmt(q[4], 1)}  wroll ${fmt(q[5], 1)}  grip ${fmt(q[6], 1)}`;
+    hudEE.textContent = `EE(m) x ${fmt(ex, 3)}  y ${fmt(ey, 3)}  z ${fmt(ez, 3)}\n` +
+                        `PCA   ${fmt(px, 2)}  ${fmt(py, 2)}  ${fmt(pz, 2)}`;
+    hudMeta.textContent = `approach ${fmt(approach, 1)}°   step ${fmt(stepMm, 2)} mm/frame`;
+
+    frameSlider.value = state.frame;
+    frameLabel.textContent = `${state.frame} / ${ep.len - 1}`;
+  }
+
+  function applyVisibility() {
+    const showCloud = cbCloud.checked;
+    const showAll = cbAllTraj.checked;
+    const showArm = cbArm.checked;
+    const showTrail = cbTrail.checked;
+    const enabled = taskFilterBoxes.map(b => b.checked);
+    TASKS.forEach((t, ti) => {
+      cartPoints[ti].visible = showCloud && enabled[ti];
+      jointPoints[ti].visible = showCloud && enabled[ti];
+      cartLines[ti].visible = showAll && enabled[ti];
+      jointLines[ti].visible = showAll && enabled[ti];
+    });
+    cartTrail.visible = showTrail;
+    jointTrail.visible = showTrail;
+    cartMarker.visible = true;
+    jointMarker.visible = true;
+    armGroup.visible = showArm;
+    boxHelper.visible = cbBox.checked;
+  }
+
+  function fitTo(posAll, pad, dir) {
+    let minx = Infinity, miny = Infinity, minz = Infinity;
+    let maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
+    for (let i = 0; i < posAll.length; i += 3) {
+      const x = posAll[i], y = posAll[i + 1], z = posAll[i + 2];
+      if (x < minx) minx = x; if (x > maxx) maxx = x;
+      if (y < miny) miny = y; if (y > maxy) maxy = y;
+      if (z < minz) minz = z; if (z > maxz) maxz = z;
+    }
+    const c = new THREE.Vector3((minx + maxx) / 2, (miny + maxy) / 2, (minz + maxz) / 2);
+    const r = 0.5 * Math.sqrt((maxx - minx) ** 2 + (maxy - miny) ** 2 + (maxz - minz) ** 2);
+    camera.position.copy(c).addScaledVector(dir.clone().normalize(), Math.max(r * pad, 0.05));
+    camera.near = Math.max(r / 500, 0.0005);
+    camera.far = Math.max(r * 200, 50);
+    camera.updateProjectionMatrix();
+    controls.target.copy(c);
+    controls.update();
+    return c;
+  }
+
+  function fitView() {
+    if (state.view === 'cart') {
+      fitTo(eeAll, 2.5, new THREE.Vector3(1.15, -1.0, 0.9));
+    } else {
+      fitTo(pcAll, 2.4, new THREE.Vector3(1.15, -1.0, 0.85));
+    }
+  }
+
+  function setView(v) {
+    state.view = v;
+    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+    fitView();
+    applyVisibility();
+  }
+
+  // events
+  epSel.addEventListener('change', () => setEpisode(parseInt(epSel.value, 10)));
+  playBtn.addEventListener('click', () => {
+    state.playing = !state.playing;
+    playBtn.textContent = state.playing ? '暂停' : '播放';
+  });
+  frameSlider.addEventListener('input', () => {
+    state.playing = false;
+    playBtn.textContent = '播放';
+    state.frame = parseInt(frameSlider.value, 10);
+    updateFrame();
+  });
+  speedSel.addEventListener('change', () => { state.speed = parseFloat(speedSel.value); });
+  [cbCloud, cbAllTraj, cbArm, cbTrail, cbBox].forEach(cb => cb.addEventListener('change', applyVisibility));
+  taskFilterBoxes.forEach(cb => cb.addEventListener('change', applyVisibility));
+  document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  document.getElementById('resetView').addEventListener('click', fitView);
+  document.getElementById('ptSize').addEventListener('input', (e) => {
+    const k = parseFloat(e.target.value);
+    cartPoints.forEach(p => { p.material.size = 0.0034 * k; });
+    jointPoints.forEach(p => { p.material.size = 0.035 * k; });
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      state.playing = !state.playing;
+      playBtn.textContent = state.playing ? '暂停' : '播放';
+    } else if (e.code === 'ArrowLeft') {
+      e.preventDefault();
+      state.playing = false; playBtn.textContent = '播放';
+      state.frame = (state.frame - 1 + curEp.len) % curEp.len; updateFrame();
+    } else if (e.code === 'ArrowRight') {
+      e.preventDefault();
+      state.playing = false; playBtn.textContent = '播放';
+      state.frame = (state.frame + 1) % curEp.len; updateFrame();
+    }
+  });
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // ---------------- start ----------------
+  console.log('[viz] scene ready');
+  setEpisode(0);
+  setView('cart');
+  applyVisibility();
+  document.getElementById('hint').innerHTML =
+    `数据 1/${META.stride || 1} 抽样 · ${(META.fps || 30).toFixed(0)} fps<br>` +
+    `左键旋转 · 右键平移 · 滚轮缩放<br>空格 播放/暂停 · ←/→ 单帧`;
+
+  let last = performance.now();
+  let acc = 0;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = Math.min((now - last) / 1000, 0.1);
+    last = now;
+    if (state.playing) {
+      acc += dt * (META.fps || 30) * state.speed;
+      if (acc >= 1) {
+        const step = Math.floor(acc);
+        acc -= step;
+        state.frame = (state.frame + step) % curEp.len;
+        updateFrame();
+      }
+    }
+    controls.update();
+    renderer.render(state.view === 'cart' ? cartScene : jointScene, camera);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

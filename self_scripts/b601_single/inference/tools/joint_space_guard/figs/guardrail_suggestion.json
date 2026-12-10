@@ -1,0 +1,801 @@
+{
+  "dataset": "/home/jt/b601_data/b601_pi05_coffee_expo_20261118_181510",
+  "frames": 219616,
+  "episodes": 257,
+  "frame": "action_policy_deg",
+  "joint_directions": {
+    "shoulder_pan": -1.0,
+    "shoulder_lift": -1.0,
+    "elbow_flex": -1.0,
+    "wrist_flex": -1.0,
+    "wrist_yaw": -1.0,
+    "wrist_roll": -1.0,
+    "gripper": -1.0
+  },
+  "joints": {
+    "shoulder_pan": {
+      "data_p0.1_p99.9": [
+        -23.2,
+        79.3
+      ],
+      "soft_corridor": [
+        -28.33,
+        84.43
+      ],
+      "margin_deg": 5.13,
+      "data_span_deg": 102.5,
+      "step_limit_deg_per_frame": 2.0,
+      "step_p99.9": 1.2,
+      "step_max": 2.8,
+      "hard_policy": [
+        -145.0,
+        145.0
+      ],
+      "step_limit_deg_per_s": 60.0
+    },
+    "shoulder_lift": {
+      "data_p0.1_p99.9": [
+        -160.0,
+        0.6
+      ],
+      "soft_corridor": [
+        -168.03,
+        -0.0
+      ],
+      "margin_deg": 8.03,
+      "data_span_deg": 160.6,
+      "step_limit_deg_per_frame": 2.902,
+      "step_p99.9": 2.15,
+      "step_max": 4.4,
+      "hard_policy": [
+        -170.0,
+        -0.0
+      ],
+      "step_limit_deg_per_s": 87.1
+    },
+    "elbow_flex": {
+      "data_p0.1_p99.9": [
+        -111.1,
+        1.0
+      ],
+      "soft_corridor": [
+        -116.7,
+        -0.0
+      ],
+      "margin_deg": 5.6,
+      "data_span_deg": 112.1,
+      "step_limit_deg_per_frame": 2.395,
+      "step_p99.9": 1.6,
+      "step_max": 2.988,
+      "hard_policy": [
+        -200.0,
+        -0.0
+      ],
+      "step_limit_deg_per_s": 71.8
+    },
+    "wrist_flex": {
+      "data_p0.1_p99.9": [
+        -80.0,
+        39.7
+      ],
+      "soft_corridor": [
+        -85.99,
+        45.69
+      ],
+      "margin_deg": 5.99,
+      "data_span_deg": 119.7,
+      "step_limit_deg_per_frame": 2.1,
+      "step_p99.9": 1.6,
+      "step_max": 4.2,
+      "hard_policy": [
+        -90.0,
+        80.0
+      ],
+      "step_limit_deg_per_s": 63.0
+    },
+    "wrist_yaw": {
+      "data_p0.1_p99.9": [
+        -32.1,
+        49.6
+      ],
+      "soft_corridor": [
+        -36.18,
+        53.68
+      ],
+      "margin_deg": 4.08,
+      "data_span_deg": 81.7,
+      "step_limit_deg_per_frame": 2.103,
+      "step_p99.9": 1.3,
+      "step_max": 4.79,
+      "hard_policy": [
+        -90.0,
+        90.0
+      ],
+      "step_limit_deg_per_s": 63.1
+    },
+    "wrist_roll": {
+      "data_p0.1_p99.9": [
+        -10.9,
+        19.9
+      ],
+      "soft_corridor": [
+        -12.9,
+        21.9
+      ],
+      "margin_deg": 2.0,
+      "data_span_deg": 30.8,
+      "step_limit_deg_per_frame": 2.0,
+      "step_p99.9": 0.7,
+      "step_max": 1.868,
+      "hard_policy": [
+        -130.0,
+        130.0
+      ],
+      "step_limit_deg_per_s": 60.0
+    },
+    "gripper": {
+      "data_p0.1_p99.9": [
+        -270.0,
+        0.18
+      ],
+      "soft_corridor": [
+        -270.0,
+        -0.0
+      ],
+      "margin_deg": 13.51,
+      "data_span_deg": 270.18,
+      "step_limit_deg_per_frame": 21.0,
+      "step_p99.9": 15.0,
+      "step_max": 24.6,
+      "hard_policy": [
+        -270.0,
+        -0.0
+      ],
+      "step_limit_deg_per_s": 630.0
+    }
+  },
+  "per_task": {
+    "C2": {
+      "shoulder_pan": {
+        "data_p0.1_p99.9": [
+          -6.1,
+          61.8
+        ],
+        "soft_corridor": [
+          -9.49,
+          65.19
+        ],
+        "margin_deg": 3.39,
+        "data_span_deg": 67.9,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.097,
+        "step_max": 1.23
+      },
+      "shoulder_lift": {
+        "data_p0.1_p99.9": [
+          -152.09,
+          0.6
+        ],
+        "soft_corridor": [
+          -159.73,
+          -0.0
+        ],
+        "margin_deg": 7.63,
+        "data_span_deg": 152.69,
+        "step_limit_deg_per_frame": 2.64,
+        "step_p99.9": 2.2,
+        "step_max": 2.402
+      },
+      "elbow_flex": {
+        "data_p0.1_p99.9": [
+          -80.7,
+          0.95
+        ],
+        "soft_corridor": [
+          -84.78,
+          -0.0
+        ],
+        "margin_deg": 4.08,
+        "data_span_deg": 81.65,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.0,
+        "step_max": 1.2
+      },
+      "wrist_flex": {
+        "data_p0.1_p99.9": [
+          -80.0,
+          2.5
+        ],
+        "soft_corridor": [
+          -84.12,
+          6.62
+        ],
+        "margin_deg": 4.12,
+        "data_span_deg": 82.5,
+        "step_limit_deg_per_frame": 2.27,
+        "step_p99.9": 1.8,
+        "step_max": 2.5
+      },
+      "wrist_yaw": {
+        "data_p0.1_p99.9": [
+          -25.59,
+          21.3
+        ],
+        "soft_corridor": [
+          -27.94,
+          23.64
+        ],
+        "margin_deg": 2.34,
+        "data_span_deg": 46.89,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.6,
+        "step_max": 1.2
+      },
+      "wrist_roll": {
+        "data_p0.1_p99.9": [
+          -2.3,
+          21.2
+        ],
+        "soft_corridor": [
+          -4.3,
+          23.2
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 23.5,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.6,
+        "step_max": 1.2
+      },
+      "gripper": {
+        "data_p0.1_p99.9": [
+          -270.0,
+          0.0
+        ],
+        "soft_corridor": [
+          -270.0,
+          -0.0
+        ],
+        "margin_deg": 13.5,
+        "data_span_deg": 270.0,
+        "step_limit_deg_per_frame": 19.2,
+        "step_p99.9": 14.4,
+        "step_max": 20.4
+      }
+    },
+    "A1": {
+      "shoulder_pan": {
+        "data_p0.1_p99.9": [
+          -11.3,
+          53.44
+        ],
+        "soft_corridor": [
+          -14.54,
+          56.68
+        ],
+        "margin_deg": 3.24,
+        "data_span_deg": 64.74,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.3,
+        "step_max": 2.6
+      },
+      "shoulder_lift": {
+        "data_p0.1_p99.9": [
+          -132.4,
+          0.6
+        ],
+        "soft_corridor": [
+          -139.05,
+          -0.0
+        ],
+        "margin_deg": 6.65,
+        "data_span_deg": 133.0,
+        "step_limit_deg_per_frame": 2.273,
+        "step_p99.9": 1.894,
+        "step_max": 4.4
+      },
+      "elbow_flex": {
+        "data_p0.1_p99.9": [
+          -79.5,
+          1.0
+        ],
+        "soft_corridor": [
+          -83.53,
+          -0.0
+        ],
+        "margin_deg": 4.03,
+        "data_span_deg": 80.5,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.3,
+        "step_max": 2.3
+      },
+      "wrist_flex": {
+        "data_p0.1_p99.9": [
+          -80.0,
+          2.9
+        ],
+        "soft_corridor": [
+          -84.15,
+          7.05
+        ],
+        "margin_deg": 4.15,
+        "data_span_deg": 82.9,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.461,
+        "step_max": 4.2
+      },
+      "wrist_yaw": {
+        "data_p0.1_p99.9": [
+          -26.6,
+          51.8
+        ],
+        "soft_corridor": [
+          -30.52,
+          55.72
+        ],
+        "margin_deg": 3.92,
+        "data_span_deg": 78.4,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.5,
+        "step_max": 2.3
+      },
+      "wrist_roll": {
+        "data_p0.1_p99.9": [
+          -4.5,
+          18.34
+        ],
+        "soft_corridor": [
+          -6.5,
+          20.34
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 22.84,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.8,
+        "step_max": 1.3
+      },
+      "gripper": {
+        "data_p0.1_p99.9": [
+          -270.0,
+          0.0
+        ],
+        "soft_corridor": [
+          -270.0,
+          -0.0
+        ],
+        "margin_deg": 13.5,
+        "data_span_deg": 270.0,
+        "step_limit_deg_per_frame": 23.668,
+        "step_p99.9": 16.8,
+        "step_max": 24.6
+      }
+    },
+    "B1": {
+      "shoulder_pan": {
+        "data_p0.1_p99.9": [
+          -24.05,
+          6.3
+        ],
+        "soft_corridor": [
+          -26.05,
+          8.3
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 30.35,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.8,
+        "step_max": 1.3
+      },
+      "shoulder_lift": {
+        "data_p0.1_p99.9": [
+          -97.6,
+          0.5
+        ],
+        "soft_corridor": [
+          -102.5,
+          -0.0
+        ],
+        "margin_deg": 4.9,
+        "data_span_deg": 98.1,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.505,
+        "step_max": 1.8
+      },
+      "elbow_flex": {
+        "data_p0.1_p99.9": [
+          -109.5,
+          0.4
+        ],
+        "soft_corridor": [
+          -115.0,
+          -0.0
+        ],
+        "margin_deg": 5.5,
+        "data_span_deg": 109.9,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.6,
+        "step_max": 2.0
+      },
+      "wrist_flex": {
+        "data_p0.1_p99.9": [
+          -15.99,
+          43.1
+        ],
+        "soft_corridor": [
+          -18.95,
+          46.05
+        ],
+        "margin_deg": 2.95,
+        "data_span_deg": 59.09,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.2,
+        "step_max": 1.8
+      },
+      "wrist_yaw": {
+        "data_p0.1_p99.9": [
+          -32.5,
+          4.0
+        ],
+        "soft_corridor": [
+          -34.5,
+          6.0
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 36.5,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.9,
+        "step_max": 1.3
+      },
+      "wrist_roll": {
+        "data_p0.1_p99.9": [
+          -6.5,
+          6.1
+        ],
+        "soft_corridor": [
+          -8.5,
+          8.1
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 12.6,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.6,
+        "step_max": 0.9
+      },
+      "gripper": {
+        "data_p0.1_p99.9": [
+          -14.4,
+          0.0
+        ],
+        "soft_corridor": [
+          -16.4,
+          -0.0
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 14.4,
+        "step_limit_deg_per_frame": 3.0,
+        "step_p99.9": 0.6,
+        "step_max": 3.6
+      }
+    },
+    "C1": {
+      "shoulder_pan": {
+        "data_p0.1_p99.9": [
+          -5.3,
+          52.59
+        ],
+        "soft_corridor": [
+          -8.19,
+          55.48
+        ],
+        "margin_deg": 2.89,
+        "data_span_deg": 57.89,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.1,
+        "step_max": 1.4
+      },
+      "shoulder_lift": {
+        "data_p0.1_p99.9": [
+          -162.2,
+          0.6
+        ],
+        "soft_corridor": [
+          -170.0,
+          -0.0
+        ],
+        "margin_deg": 8.14,
+        "data_span_deg": 162.8,
+        "step_limit_deg_per_frame": 2.653,
+        "step_p99.9": 2.21,
+        "step_max": 3.0
+      },
+      "elbow_flex": {
+        "data_p0.1_p99.9": [
+          -116.9,
+          1.0
+        ],
+        "soft_corridor": [
+          -122.8,
+          -0.0
+        ],
+        "margin_deg": 5.9,
+        "data_span_deg": 117.9,
+        "step_limit_deg_per_frame": 2.04,
+        "step_p99.9": 1.7,
+        "step_max": 2.2
+      },
+      "wrist_flex": {
+        "data_p0.1_p99.9": [
+          -80.0,
+          0.0
+        ],
+        "soft_corridor": [
+          -84.0,
+          4.0
+        ],
+        "margin_deg": 4.0,
+        "data_span_deg": 80.0,
+        "step_limit_deg_per_frame": 2.309,
+        "step_p99.9": 1.8,
+        "step_max": 3.0
+      },
+      "wrist_yaw": {
+        "data_p0.1_p99.9": [
+          -23.5,
+          20.19
+        ],
+        "soft_corridor": [
+          -25.68,
+          22.38
+        ],
+        "margin_deg": 2.18,
+        "data_span_deg": 43.69,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.8,
+        "step_max": 1.2
+      },
+      "wrist_roll": {
+        "data_p0.1_p99.9": [
+          -1.7,
+          18.4
+        ],
+        "soft_corridor": [
+          -3.7,
+          20.4
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 20.1,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.6,
+        "step_max": 1.0
+      },
+      "gripper": {
+        "data_p0.1_p99.9": [
+          -270.0,
+          0.0
+        ],
+        "soft_corridor": [
+          -270.0,
+          -0.0
+        ],
+        "margin_deg": 13.5,
+        "data_span_deg": 270.0,
+        "step_limit_deg_per_frame": 19.44,
+        "step_p99.9": 16.2,
+        "step_max": 20.4
+      }
+    },
+    "B2": {
+      "shoulder_pan": {
+        "data_p0.1_p99.9": [
+          -21.9,
+          7.21
+        ],
+        "soft_corridor": [
+          -23.9,
+          9.21
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 29.11,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.7,
+        "step_max": 2.461
+      },
+      "shoulder_lift": {
+        "data_p0.1_p99.9": [
+          -92.47,
+          0.6
+        ],
+        "soft_corridor": [
+          -97.13,
+          -0.0
+        ],
+        "margin_deg": 4.65,
+        "data_span_deg": 93.07,
+        "step_limit_deg_per_frame": 3.087,
+        "step_p99.9": 1.972,
+        "step_max": 3.252
+      },
+      "elbow_flex": {
+        "data_p0.1_p99.9": [
+          -103.6,
+          0.4
+        ],
+        "soft_corridor": [
+          -108.8,
+          -0.0
+        ],
+        "margin_deg": 5.2,
+        "data_span_deg": 104.0,
+        "step_limit_deg_per_frame": 2.769,
+        "step_p99.9": 1.6,
+        "step_max": 2.988
+      },
+      "wrist_flex": {
+        "data_p0.1_p99.9": [
+          -38.6,
+          41.61
+        ],
+        "soft_corridor": [
+          -42.61,
+          45.63
+        ],
+        "margin_deg": 4.01,
+        "data_span_deg": 80.21,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.9,
+        "step_max": 2.087
+      },
+      "wrist_yaw": {
+        "data_p0.1_p99.9": [
+          -32.2,
+          10.17
+        ],
+        "soft_corridor": [
+          -34.32,
+          12.29
+        ],
+        "margin_deg": 2.12,
+        "data_span_deg": 42.37,
+        "step_limit_deg_per_frame": 3.096,
+        "step_p99.9": 0.7,
+        "step_max": 4.79
+      },
+      "wrist_roll": {
+        "data_p0.1_p99.9": [
+          -8.7,
+          13.6
+        ],
+        "soft_corridor": [
+          -10.7,
+          15.6
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 22.3,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.6,
+        "step_max": 1.868
+      },
+      "gripper": {
+        "data_p0.1_p99.9": [
+          -6.6,
+          0.18
+        ],
+        "soft_corridor": [
+          -8.6,
+          -0.0
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 6.78,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.036,
+        "step_max": 2.4
+      }
+    },
+    "C3": {
+      "shoulder_pan": {
+        "data_p0.1_p99.9": [
+          -19.2,
+          81.0
+        ],
+        "soft_corridor": [
+          -24.21,
+          86.01
+        ],
+        "margin_deg": 5.01,
+        "data_span_deg": 100.2,
+        "step_limit_deg_per_frame": 2.64,
+        "step_p99.9": 1.6,
+        "step_max": 2.8
+      },
+      "shoulder_lift": {
+        "data_p0.1_p99.9": [
+          -127.6,
+          0.6
+        ],
+        "soft_corridor": [
+          -134.01,
+          -0.0
+        ],
+        "margin_deg": 6.41,
+        "data_span_deg": 128.2,
+        "step_limit_deg_per_frame": 3.361,
+        "step_p99.9": 2.801,
+        "step_max": 3.7
+      },
+      "elbow_flex": {
+        "data_p0.1_p99.9": [
+          -83.8,
+          1.0
+        ],
+        "soft_corridor": [
+          -88.04,
+          -0.0
+        ],
+        "margin_deg": 4.24,
+        "data_span_deg": 84.8,
+        "step_limit_deg_per_frame": 2.76,
+        "step_p99.9": 2.3,
+        "step_max": 2.7
+      },
+      "wrist_flex": {
+        "data_p0.1_p99.9": [
+          -80.0,
+          26.2
+        ],
+        "soft_corridor": [
+          -85.31,
+          31.51
+        ],
+        "margin_deg": 5.31,
+        "data_span_deg": 106.2,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 1.601,
+        "step_max": 1.9
+      },
+      "wrist_yaw": {
+        "data_p0.1_p99.9": [
+          -30.6,
+          16.7
+        ],
+        "soft_corridor": [
+          -32.97,
+          19.07
+        ],
+        "margin_deg": 2.37,
+        "data_span_deg": 47.3,
+        "step_limit_deg_per_frame": 3.06,
+        "step_p99.9": 1.901,
+        "step_max": 3.1
+      },
+      "wrist_roll": {
+        "data_p0.1_p99.9": [
+          -11.4,
+          19.3
+        ],
+        "soft_corridor": [
+          -13.4,
+          21.3
+        ],
+        "margin_deg": 2.0,
+        "data_span_deg": 30.7,
+        "step_limit_deg_per_frame": 2.0,
+        "step_p99.9": 0.7,
+        "step_max": 1.2
+      },
+      "gripper": {
+        "data_p0.1_p99.9": [
+          -270.0,
+          0.0
+        ],
+        "soft_corridor": [
+          -270.0,
+          -0.0
+        ],
+        "margin_deg": 13.5,
+        "data_span_deg": 270.0,
+        "step_limit_deg_per_frame": 16.922,
+        "step_p99.9": 12.0,
+        "step_max": 17.4
+      }
+    }
+  }
+}
