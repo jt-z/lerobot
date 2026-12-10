@@ -82,6 +82,12 @@ def check_protocol(cli: Client) -> None:
     health = cli.recv_event("health")
     check("health ok", health.get("ok") is True, str(health))
     check("health self_test", health.get("self_test") is True)
+    check("health 带 cup_gate 字段", isinstance(health.get("cup_gate"), dict), str(health))
+
+    # self-test 没有相机：cup_gate 必须明确拒绝，而不是让调用方误判
+    cli.send({"op": "cup_gate", "frames": 2})
+    err = cli.recv_event("error")
+    check("cup_gate self-test -> error", err.get("error") == "self_test", str(err))
 
     cli.send({"op": "run", "task": "A1", "policy": "act", "timeout": 3, "prompt": "p", "ckpt": "/tmp/fake"})
     check("accepted", cli.recv_event("accepted").get("task") == "A1")

@@ -29,6 +29,10 @@
 #   1 = 判定失败，提前结束并归零
 #   Ctrl+C = 中止，同样先归零
 # 到 --timeout 仍未按键：ACT/pi0.5 视为超时失败（3），replay 正常放完视为成功（0）。
+#
+# 阶段一视觉判定（A1）：结束后自动用 SmolVLM2-500M 看 front 相机末 5 帧
+# （P2 + tight ROI 多数投票）。杯子在托盘上 → 0；没放好 → 2；模型/相机错误 → 4。
+# 关闭：B601_CUP_GATE=0（或 --no-cup-gate）；帧数：B601_CUP_GATE_FRAMES。
 
 set -u
 
@@ -49,6 +53,8 @@ EPISODE_ARG=""
 STATUS_FILE=""
 DATASET=""
 EPISODE=""
+CUP_GATE="${B601_CUP_GATE:-1}"
+CUP_GATE_FRAMES="${B601_CUP_GATE_FRAMES:-5}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -59,6 +65,7 @@ while [ $# -gt 0 ]; do
     --status-file) STATUS_FILE="${2:-}"; shift 2 ;;
     --yes) ASSUME_READY=1; shift ;;
     --no-agent) NO_AGENT=1; shift ;;
+    --no-cup-gate) CUP_GATE=0; shift ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "❌ 未知选项：$1"; exit 4 ;;
     *)
@@ -136,7 +143,7 @@ case "$POLICY" in
   pi05)
     if [ ! -f "$PI05_MODEL/model.safetensors" ]; then
       echo "❌ pi0.5 权重未就绪：$PI05_MODEL"
-      echo "   可用 B601_PI05_MODEL=/path/to/merged_model 指定（250 集 12k：expo012000_250ep）"
+      echo "   可用 B601_PI05_MODEL=/path/to/merged_model 指定（默认 250 集 15k：~/1125_act_pi05/expo015000_250ep）"
       exit 4
     fi
     PI05_ENV=(
@@ -231,9 +238,33 @@ if [ "$ASSUME_READY" != "1" ]; then
   export B601_ASSUME_READY=1
 fi
 
+resolve_front_camera() {
+  if [ -n "${B601_AGENT_CAM_FRONT:-}" ]; then printf '%s' "$B601_AGENT_CAM_FRONT"; return 0; fi
+  if [ -n "${B601_CUP_GATE_CAMERA:-}" ]; then printf '%s' "$B601_CUP_GATE_CAMERA"; return 0; fi
+  # 与 agent 共用同一份相机档案；只在子进程回退时才会用到
+  ( set +u; source "$HERE/../_common.sh" >/dev/null 2>&1; printf '%s' "${B601_CAM_FRONT_DEV:-}" )
+}
+
+run_cup_gate() {
+  local -a gate_args=()
+  if [ "$USE_AGENT" = "1" ]; then
+    gate_args=(--socket "$AGENT_SOCKET")
+  else
+    local cam
+    cam="$(resolve_front_camera)"
+    if [ -z "$cam" ]; then
+      echo "[cup_gate] ❌ 找不到 front 相机（B601_CUP_GATE_CAMERA / B601_AGENT_CAM_FRONT）" >&2
+      return 4
+    fi
+    gate_args=(--camera "$cam")
+  fi
+  python "$HERE/cup_gate.py" "${gate_args[@]}" \
+    --frames "$CUP_GATE_FRAMES" --status-file "$STATUS_FILE"
+}
+
 if [ "$USE_AGENT" = "1" ]; then
   # agent 模式：后端已在常驻进程里，监督器只发 run/stop；硬超时留作最后兜底
-  exec python "$HERE/subtask_supervisor.py" \
+  python "$HERE/subtask_supervisor.py" \
     --task "$TASK" \
     --policy "$POLICY" \
     --timeout "$TIMEOUT" \
@@ -253,7 +284,7 @@ if [ "$USE_AGENT" = "1" ]; then
     --home-wait 30 \
     --hard-timeout "$(python -c "print(${TIMEOUT}+120)")"
 else
-  exec python "$HERE/subtask_supervisor.py" \
+  python "$HERE/subtask_supervisor.py" \
     --task "$TASK" \
     --policy "$POLICY" \
     --timeout "$TIMEOUT" \
@@ -262,3 +293,25 @@ else
     "${SUP_EXTRA[@]}" \
     -- "${CMD[@]}"
 fi
+rc=$?
+
+# 阶段一：pi0.5/ACT 跑完（0 或 3）后用视觉判定杯子是否在托盘上。
+# 通过 → 0（把“跑满时长”的 3 改判成功）；未通过 → 2；判定本身出错 → 4。
+if [ "$TASK" = "A1" ] && [ "$CUP_GATE" != "0" ] && { [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; }; then
+  echo ""
+  echo "▶ 阶段一视觉判定（P2 + tight ROI，末 ${CUP_GATE_FRAMES} 帧投票）"
+  gate_rc=0
+  run_cup_gate || gate_rc=$?
+  if [ "$gate_rc" -eq 0 ]; then
+    echo "[cup_gate] 杯子已放在托盘上 → 阶段一通过"
+    [ "$rc" -eq 3 ] && rc=0
+  elif [ "$gate_rc" -eq 2 ]; then
+    echo "[cup_gate] ❌ 杯子未正确放到托盘上 → 阶段一失败"
+    rc=2
+  else
+    echo "[cup_gate] ❌ 判定执行失败（环境/模型/相机，rc=$gate_rc）→ 阶段一失败"
+    rc=4
+  fi
+fi
+
+exit "$rc"

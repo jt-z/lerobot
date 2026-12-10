@@ -25,6 +25,7 @@ CAN 1–2s、权重 0.6–2s）。本进程把这些一次性做好，`run_subta
     {"op":"switch","task":"A1","policy":"replay","timeout":40,"dataset":"/path/to/dataset","episode":12}
     {"op":"zero"}
     {"op":"stop","reason":"ok|operator_fail|timeout|aborted"}
+    {"op":"cup_gate","frames":5,"interval":0.2}
     {"op":"shutdown"}
 
 响应::
@@ -35,9 +36,13 @@ CAN 1–2s、权重 0.6–2s）。本进程把这些一次性做好，`run_subta
     {"event":"switching","from":"act","to":"pi05","task":"A1"}
     {"event":"zeroing","task":"A1"}
     {"event":"zeroed","task":"A1","already":false}
+    {"event":"cup_gate","ok":true,"yes":5,"n":5,"need":3,"votes":[1,1,1,1,1],"latency_ms":320}
     {"event":"log","line":"..."}
     {"event":"done","task":"A1","result":"ok","exit_code":0,"elapsed_s":40.0,"trigger":"natural","run_id":1}
     {"event":"error","error":"busy|bad_request|internal","message":"..."}
+
+``cup_gate`` 复用常驻的 front 相机抓末 N 帧，按 P2 + tight ROI 多数投票判定
+「空杯是否已放在托盘上」，不占用机械臂、不需要独立进程。
 
 ``switch`` 会先以 ``stop(switch)`` 结束当前会话并等待归零，再在同一机械臂/相机上
 启动新策略；旧会话的 ``done`` 被抑制。``zero`` 只停并归零，不启动新策略。
@@ -63,6 +68,7 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -197,9 +203,14 @@ class CoffeeAgent:
         self._orig_load_policy = None
         self._preload_specs = _parse_preload(args.preload)
 
+        # 阶段一视觉判定：懒加载，首次 cup_gate 调用才占显存
+        self._cup_gate: Any = None
+        self._cup_gate_lock = threading.Lock()
+
         self.robot = None
         self.robot_cfg = None
         self._robot_proxy: _PersistentRobotProxy | None = None
+        self._cart_guard = None
         self._visualization_ready = False
         self._server: socket.socket | None = None
 
@@ -260,6 +271,21 @@ class CoffeeAgent:
         self.robot.connect()
         self._robot_proxy = _PersistentRobotProxy(self.robot)
         log.info("机械臂与相机已常驻：%s", self.robot)
+
+        # 最简笛卡尔护栏：palm 必须留在数据包络的长方体内
+        try:
+            try:
+                from .cartesian_guard import install_cartesian_guard
+            except ImportError:
+                from cartesian_guard import install_cartesian_guard
+
+            self._cart_guard = install_cartesian_guard(
+                self.robot,
+                urdf_path=getattr(self.robot_cfg, "gravity_urdf_path", None),
+                csv_path=(self.log_file.with_name("cartesian_guard.csv") if self.log_file else None),
+            )
+        except Exception:  # noqa: BLE001 - 护栏初始化失败不应阻止 agent 启动
+            log.exception("笛卡尔护栏初始化失败，本次运行不启用")
 
     def _init_pi05_lite(self) -> None:
         """pi0.5 需要 lite 包装器（跳过 lm_head，12GB 卡才能装下）。"""
@@ -385,6 +411,7 @@ class CoffeeAgent:
         with self._lock:
             busy = self._session is not None
             task = self._session.task if self._session else None
+        gate = self._cup_gate
         return {
             "event": "health",
             "ok": True,
@@ -392,6 +419,11 @@ class CoffeeAgent:
             "task": task,
             "loaded": self._loaded_models(),
             "self_test": self.self_test,
+            "cup_gate": {
+                "enabled": os.environ.get("B601_CUP_GATE", "1") != "0",
+                "loaded": bool(gate is not None and getattr(gate, "loaded", False)),
+                "model": str(getattr(gate, "model_path", "")) if gate is not None else "",
+            },
             "pid": os.getpid(),
             "uptime_s": round(time.monotonic() - self.started_at, 2),
             "socket": str(self.socket_path),
@@ -618,7 +650,8 @@ class CoffeeAgent:
         strategy = create_strategy(cfg.strategy)
         try:
             strategy.setup(ctx)
-            strategy.run(ctx)
+            with (self._cart_guard.active() if self._cart_guard else nullcontext()):
+                strategy.run(ctx)
         finally:
             # setup 失败也要 teardown：停掉 inference engine，并尽量把机械臂带回零位
             strategy.teardown(ctx)
@@ -665,26 +698,27 @@ class CoffeeAgent:
         timer = CycleTimer(fps, records_data=False)
         deadline = time.monotonic() + timeout
         try:
-            idx = 0
-            while idx < total:
-                if sess.stop_event.is_set():
-                    log.info("replay 收到停止请求 @ frame %d", idx)
-                    break
-                if time.monotonic() >= deadline:
-                    sess.reason = "timeout"
-                    log.info("replay 达到 %.0fs 上限 @ frame %d", timeout, idx)
-                    break
-                timer.tick()
-                row = actions[idx][ACTION]
-                action = {name: row[i] for i, name in enumerate(action_names)}
-                obs = self.robot.get_observation()
-                self.robot.send_action(processor((action, obs)))
-                if self.display_data:
-                    log_visualization_data(
-                        "rerun", observation=obs, action=action, compress_images=False
-                    )
-                idx += 1
-                timer.wait()
+            with (self._cart_guard.active() if self._cart_guard else nullcontext()):
+                idx = 0
+                while idx < total:
+                    if sess.stop_event.is_set():
+                        log.info("replay 收到停止请求 @ frame %d", idx)
+                        break
+                    if time.monotonic() >= deadline:
+                        sess.reason = "timeout"
+                        log.info("replay 达到 %.0fs 上限 @ frame %d", timeout, idx)
+                        break
+                    timer.tick()
+                    row = actions[idx][ACTION]
+                    action = {name: row[i] for i, name in enumerate(action_names)}
+                    obs = self.robot.get_observation()
+                    self.robot.send_action(processor((action, obs)))
+                    if self.display_data:
+                        log_visualization_data(
+                            "rerun", observation=obs, action=action, compress_images=False
+                        )
+                    idx += 1
+                    timer.wait()
         finally:
             timer.log_run_summary()
             self._smooth_home(home)
@@ -895,6 +929,50 @@ class CoffeeAgent:
                 pass
             log.info("客户端已断开")
 
+    def _handle_cup_gate(self, req: dict, conn: socket.socket, wlock: threading.Lock) -> None:
+        """阶段一判定：复用常驻 front 相机抓末 N 帧，按 P2 + tight ROI 投票。"""
+        if self.self_test or self.robot is None:
+            self._send(conn, wlock, {"event": "error", "error": "self_test",
+                                     "message": "self-test 模式没有相机，无法 cup_gate"})
+            return
+        with self._lock:
+            busy = self._session is not None or self._handover
+        if busy:
+            self._send(conn, wlock, {"event": "error", "error": "busy",
+                                     "message": "子任务正在执行，结束后再判定"})
+            return
+        try:
+            frames = int(req.get("frames", 5))
+            interval = float(req.get("interval", 0.2))
+        except (TypeError, ValueError) as exc:
+            self._send(conn, wlock, {"event": "error", "error": "bad_request", "message": str(exc)})
+            return
+        frames = max(1, min(frames, 15))
+
+        try:
+            with self._cup_gate_lock:
+                if self._cup_gate is None:
+                    import cup_gate as cg
+
+                    self._cup_gate = cg.CupGate(device=self.device)
+                    log.info("cup_gate 模型已加载：%s", self._cup_gate.model_path)
+                gate = self._cup_gate
+                shots = []
+                for i in range(frames):
+                    shots.append(self.robot.get_observation()["front"])
+                    if i + 1 < frames:
+                        time.sleep(max(interval, 0.0))
+                res = gate.evaluate(shots)
+        except Exception as exc:  # noqa: BLE001 - 取帧/显存错误都回给调用方
+            log.error("cup_gate 失败：%s", exc, exc_info=True)
+            self._send(conn, wlock, {"event": "error", "error": "internal",
+                                     "message": f"{type(exc).__name__}: {exc}"})
+            return
+
+        log.info("cup_gate：ok=%s yes=%s/%s votes=%s",
+                 res["ok"], res["yes"], res["n"], res["votes"])
+        self._send(conn, wlock, {"event": "cup_gate", **res})
+
     def _handle_line(self, line: str, conn: socket.socket, wlock: threading.Lock) -> None:
         try:
             req = json.loads(line)
@@ -911,6 +989,8 @@ class CoffeeAgent:
             self._send(conn, wlock, self._status_payload())
         elif op == "run":
             self._start_run(req, conn, wlock)
+        elif op == "cup_gate":
+            self._handle_cup_gate(req, conn, wlock)
         elif op == "switch":
             self._start_switch(req, conn, wlock)
         elif op == "zero":

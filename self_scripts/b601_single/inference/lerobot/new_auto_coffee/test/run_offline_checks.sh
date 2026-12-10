@@ -34,7 +34,7 @@ echo "============================================================"
 # ---------------------------------------------------------------- 1. 语法
 echo ""
 echo "--- 1. shell 语法 ---"
-for f in run_subtask.sh run_coffee.sh run_act_coffee.sh coffee_task_table.sh run_pi05_coffee_250ep.sh run_coffee_agent.sh; do
+for f in run_subtask.sh run_coffee.sh run_act_coffee.sh coffee_task_table.sh run_pi05_coffee_250ep.sh run_coffee_agent.sh deploy_cup_gate.sh; do
   if bash -n "$ROOT/$f" 2>/dev/null; then
     ok "bash -n $f"
   else
@@ -42,13 +42,19 @@ for f in run_subtask.sh run_coffee.sh run_act_coffee.sh coffee_task_table.sh run
   fi
 done
 
-for f in coffee_agent.py subtask_supervisor.py agent_health.py; do
+for f in coffee_agent.py subtask_supervisor.py agent_health.py cup_gate.py cartesian_guard.py; do
   if "$PY" -m py_compile "$ROOT/$f" 2>/dev/null; then
     ok "py_compile $f"
   else
     bad "py_compile $f"
   fi
 done
+
+if "$PY" "$ROOT/cartesian_guard.py" --self-test >/tmp/cartesian_guard_selftest.log 2>&1; then
+  ok "cartesian_guard.py --self-test"
+else
+  bad "cartesian_guard.py --self-test（见 /tmp/cartesian_guard_selftest.log）"
+fi
 
 UNIT="$ROOT/systemd/coffee-agent.service"
 if [ -f "$UNIT" ] && grep -q '^ExecStart=/bin/bash .*run_coffee_agent.sh' "$UNIT" \
