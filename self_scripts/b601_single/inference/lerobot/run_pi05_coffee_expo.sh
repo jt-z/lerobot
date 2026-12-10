@@ -68,7 +68,7 @@ ACTION_TRACE_LOG="$HOME/dev/lerobot/self_scripts/_logs/action_pi05_expo.log"
 LITE_LOAD="${LITE_LOAD:-1}"                        # 1 = 构建期跳过 lm_head（12GB 卡必需）
 LITE_TRACE="${LITE_TRACE:-1}"
 LITE_VISION_BF16="${LITE_VISION_BF16:-1}"
-LITE_WRAPPER="$REPO_ROOT/lx/tools/pi05_lite.py"
+LITE_WRAPPER="${LITE_WRAPPER:-$REPO_ROOT/lx/tools/pi05_lite.py}"  # 可覆盖为进程内摆位入口
 
 # ==================== 任务文本（与训练集 meta/tasks.parquet 逐字一致） ====================
 # 数据集当前 task_index（250 集版）：0=C2, 1=A1, 2=B1, 3=C1, 4=B2, 5=C3。
