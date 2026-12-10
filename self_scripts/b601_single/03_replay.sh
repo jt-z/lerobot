@@ -204,6 +204,10 @@ EXTRA_ARGS=()
 # 启动命令：开了 rerun 就走 self_scripts/b601_common/06_replay_rerun.py（原生 lerobot-replay 没有显示选项）
 if [ "$USE_RERUN" = "1" ]; then
   RUN_CMD=(python "$REPLAY_RERUN" --display_data=true --display_mode="$DISPLAY_MODE" --display_compressed_images=false)
+  RUN_CMD+=(--gravity_scale="${REPLAY_GRAVITY_SCALE:-1.0}")
+  RUN_CMD+=(--speed="${REPLAY_SPEED:-1.0}")
+  [ -n "${REPLAY_DAMPING:-}" ] && RUN_CMD+=(--damping="$REPLAY_DAMPING")
+  [ -n "${REPLAY_PROBE_FRAME:-}" ] && RUN_CMD+=(--probe_frame="$REPLAY_PROBE_FRAME")
   [ -n "$DISPLAY_IP" ] && RUN_CMD+=(--display_ip="$DISPLAY_IP" --display_port="${DISPLAY_PORT:-9876}")
 else
   RUN_CMD=($REPLAY_CMD)
@@ -214,7 +218,7 @@ fi
   --robot.id=$FOLLOWER_ID \
   --robot.port=$B601_FOLLOWER_PORT \
   --robot.can_adapter=socketcan \
-  --robot.gravity_compensation=true \
+  --robot.gravity_compensation="${REPLAY_GRAVITY_COMPENSATION:-true}" \
   --robot.joint_directions="$B601_JOINT_DIRECTIONS" \
   "${EXTRA_ARGS[@]}" \
   --dataset.repo_id="$REPO_ID" \

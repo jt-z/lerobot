@@ -41,6 +41,7 @@
 import logging
 import sys
 import threading
+import time
 from dataclasses import asdict, dataclass
 from pprint import pformat
 
@@ -73,6 +74,15 @@ class ReplayDisplayConfig:
     display_ip: str | None = None  # rerun: 远端 viewer 的 IP；foxglove: 监听网卡
     display_port: int | None = None
     display_compressed_images: bool = False
+    # 重力补偿系数（仅回放调参）：1=原值，0.8=减弱，1.2=增强，-1=反号
+    gravity_scale: float = 1.0
+    # 播放速度倍率：1.0=按数据集 fps，0.65≈按录制时实际速率
+    speed: float = 1.0
+    # 覆盖所有关节的 MIT kd 阻尼；None=用机器人配置默认值
+    damping: float | None = None
+    # 定点探测：把该帧 action 保持若干秒，打印稳态跟踪误差后退出
+    probe_frame: int | None = None
+    probe_seconds: float = 2.0
 
 
 class ReplayKeyboardController:
@@ -146,12 +156,48 @@ class ReplayKeyboardController:
             return idx
 
 
+def probe_static_error(robot, robot_action_processor, dataset, actions, frame: int, seconds: float) -> None:
+    """把某一帧 action 保持若干秒，打印稳态跟踪误差（策略坐标系，单位度）。"""
+    names = dataset.features[ACTION]["names"]
+    frame = max(0, min(frame, len(actions) - 1))
+    target = {name: float(actions[frame][ACTION][i]) for i, name in enumerate(names)}
+    period = 1.0 / dataset.fps
+    deadline = time.perf_counter() + seconds
+    while time.perf_counter() < deadline:
+        obs = robot.get_observation()
+        robot.send_action(robot_action_processor((target, obs)))
+        time.sleep(period)
+    obs = robot.get_observation()
+    measured = {name: float(obs[f"{name}.pos"]) for name in names if f"{name}.pos" in obs}
+    errors = {name: target[name] - val for name, val in measured.items()}
+    print(f"[probe] frame={frame} target(deg):  { {k: round(v, 2) for k, v in target.items()} }", flush=True)
+    print(f"[probe] measured(deg):            { {k: round(v, 2) for k, v in measured.items()} }", flush=True)
+    print(f"[probe] error(deg):               { {k: round(v, 2) for k, v in errors.items()} }", flush=True)
+
+
 @parser.wrap()
 def replay(cfg: ReplayDisplayConfig) -> None:
     init_logging()
     logging.info(pformat(asdict(cfg)))
 
+    if cfg.damping is not None:
+        default_kd = getattr(cfg.robot, "mit_kd", None)
+        if default_kd:
+            cfg.robot.mit_kd = {name: cfg.damping for name in default_kd}
+            logging.info("MIT kd overridden to %.2f for all joints", cfg.damping)
+        else:
+            logging.warning("--damping ignored: robot config has no mit_kd")
+
     robot = make_robot_from_config(cfg.robot)
+    if cfg.gravity_scale != 1.0:
+        if hasattr(robot, "_gravity_feedforward"):
+            base_gravity = robot._gravity_feedforward
+            robot._gravity_feedforward = lambda: {
+                k: v * cfg.gravity_scale for k, v in base_gravity().items()
+            }
+            logging.info("gravity feedforward scaled by %.2f", cfg.gravity_scale)
+        else:
+            logging.warning("--gravity_scale ignored: %s has no gravity feedforward", type(robot).__name__)
     dataset = LeRobotDataset(cfg.dataset.repo_id, root=cfg.dataset.root, episodes=[cfg.dataset.episode])
     actions = dataset.select_columns(ACTION)
     robot_action_processor = make_default_robot_action_processor()
@@ -178,7 +224,7 @@ def replay(cfg: ReplayDisplayConfig) -> None:
 
     robot.connect()
     # 必须按数据集自身 fps 重放，否则轨迹速度不对；只下发、不写数据。
-    timer = CycleTimer(dataset.fps, records_data=False)
+    timer = CycleTimer(dataset.fps * cfg.speed, records_data=False)
     try:
         log_say("Replaying episode", cfg.play_sounds, blocking=True)
         while True:
@@ -220,6 +266,11 @@ def replay(cfg: ReplayDisplayConfig) -> None:
                     )
 
             timer.wait()
+
+        if cfg.probe_frame is not None:
+            probe_static_error(
+                robot, robot_action_processor, dataset, actions, cfg.probe_frame, cfg.probe_seconds
+            )
     finally:
         keyboard.stop()
         timer.log_run_summary()
