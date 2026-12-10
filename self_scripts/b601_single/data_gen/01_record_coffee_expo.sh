@@ -19,7 +19,7 @@
 #   第一次模块用 create 新建，之后所有模块都用 --resume 往同一目录追加。
 #
 # ⚠️ prompt 三处必须逐字一致（含大小写和空格）：本脚本、训练数据 meta、推理脚本。
-# ⚠️ 所有模块统一以 home pose 开始和结束；每个模块开始前跑零位自检。
+# ⚠️ 所有模块统一以 home pose 开始和结束（开录前不做零位自检，由操作者自行摆位）。
 #
 # 默认采集计划（每个技能 30 集，共 180 集；C1~C3 各 15 集热水来源 + 15 集美式来源）：
 #   A1×30 → B1×30 → C1×15 → C2×15 → C3×15（热水来源）
@@ -249,9 +249,8 @@ LEADER_PORT_PROBE="$(dirname "$(readlink -f "$0")")/../../b601_common/04_leader_
 # ⚠️ 不能用 "${VAR:-{...}}"：bash 在第一个 '}' 处结束展开，默认值必须走间接变量。
 B601_JOINT_DIRECTIONS="${B601_JOINT_DIRECTIONS:-$B601_JOINT_DIRECTIONS_DEFAULT}"
 
-# 启动零位自检脚本；MAX_RELATIVE_TARGET 是从臂单步最大位移（度/帧），
+# MAX_RELATIVE_TARGET 是从臂单步最大位移（度/帧），
 # 30fps 下 40°/帧 ≈ 1200°/s，只兜住"碰歪猛甩"，不干扰正常遥操作。
-START_POSE_CHECK="$(dirname "$(readlink -f "$0")")/../../b601_common/10_start_pose_check.py"
 MAX_RELATIVE_TARGET="${B601_MAX_RELATIVE_TARGET:-40.0}"
 # lerobot-record 包装器：超速时语音提示 "too fast"（每段只响一次）+ z 键一键回零
 VOICE_GUARD="$(dirname "$(readlink -f "$0")")/../../b601_common/11_voice_rate_guard.py"
@@ -464,7 +463,7 @@ fi
 # 辅助脚本检查
 echo ""
 echo "4. 检查采集辅助脚本..."
-for f in "$START_POSE_CHECK" "$VOICE_GUARD"; do
+for f in "$VOICE_GUARD"; do
   if [ -f "$f" ]; then
     echo "  ✅ $f"
   else
@@ -603,26 +602,7 @@ for idx in "${!PLAN_TASKS[@]}"; do
   echo "每集流程："
   task_flow "$task"
   echo ""
-  read -p "准备完成后按 ENTER 开始零位自检与录制（Ctrl+C 取消）..." dummy
-
-  # 每个模块开录前做零位自检：主臂只读、只检测；从臂慢速归零、夹爪慢速合到 0°。
-  # 自检通过后从臂停在零位，紧接着启动 lerobot-record，首帧不会跳变。
-  echo ""
-  echo "零位自检（从臂会自动慢速归零，请确认夹爪内没有物体、周围无障碍）..."
-  set +e
-  python "$START_POSE_CHECK" \
-    --leader-port "$B601_LEADER_PORT" \
-    --leader-id "$LEADER_ID" \
-    --follower-port "$B601_FOLLOWER_PORT" \
-    --follower-id "$FOLLOWER_ID" \
-    --joint-directions "$B601_JOINT_DIRECTIONS"
-  CHECK_RC=$?
-  set -e
-  if [ "$CHECK_RC" -ne 0 ]; then
-    echo ""
-    echo "❌ 零位自检未通过（exit=$CHECK_RC），已中止采集。"
-    exit "$CHECK_RC"
-  fi
+  read -p "准备完成后按 ENTER 开始录制（Ctrl+C 取消）..." dummy
 
   BEFORE_EPISODES=$(total_episodes)
 
