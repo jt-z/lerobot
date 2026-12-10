@@ -46,6 +46,12 @@ export B601_LEADER_CANDIDATES_DEFAULT="${B601_LEADER_CANDIDATES_DEFAULT:-/dev/re
 : "${B601_CAM_FRONT:=}"
 : "${B601_CAM_TOP:=}"
 
+# ---- 角色 → 取流旋转（相机倒装时填 180；90/-90 也可）----
+# 在 OpenCVCamera 取流后立刻 rotate，录制/推理拿到的都是正向画面，数据集里存的直接可用。
+: "${B601_CAM_HAND_ROTATION:=}"
+: "${B601_CAM_FRONT_ROTATION:=}"
+: "${B601_CAM_TOP_ROTATION:=}"
+
 # 序列号 → by-id 完整路径（找不到返回非零）
 b601_cam_path() {
   [ -z "${1:-}" ] && return 1
@@ -57,6 +63,12 @@ b601_cam_path() {
 # 角色名 → 该角色配置的序列号（未配置输出空）
 b601_cam_serial() {
   local var="B601_CAM_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+  printf '%s' "${!var:-}"
+}
+
+# 角色名 → 该角色配置的取流旋转（未配置输出空）
+b601_cam_rotation() {
+  local var="B601_CAM_$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')_ROTATION"
   printf '%s' "${!var:-}"
 }
 
@@ -116,9 +128,14 @@ b601_cameras_json() {
   local n=${#roles[@]} k
   printf '{\n'
   for ((k = 0; k < n; k++)); do
-    local body
+    local body rot
     body=$(printf 'type: opencv, index_or_path: %s, width: %s, height: %s, fps: %s, fourcc: %s' \
       "${paths[$k]}" "$B601_CAM_WIDTH" "$B601_CAM_HEIGHT" "$B601_CAM_FPS" "$B601_CAM_FOURCC")
+    # 倒装相机：在取流层旋转，落盘的视频就是正向，训练/推理不用再各改一遍
+    rot=$(b601_cam_rotation "${roles[$k]}")
+    if [ -n "$rot" ] && [ "$rot" != "0" ]; then
+      body="$body, rotation: $rot"
+    fi
     if [ "$k" -lt $((n - 1)) ]; then
       printf '  %s: {%s},\n' "${roles[$k]}" "$body"
     else

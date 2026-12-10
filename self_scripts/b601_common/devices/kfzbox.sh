@@ -31,3 +31,5 @@ export B601_CAM_ROLES="${B601_CAM_ROLES:-hand front top}"
 export B601_CAM_HAND="${B601_CAM_HAND:-2609010}"
 export B601_CAM_FRONT="${B601_CAM_FRONT:-2608006}"
 export B601_CAM_TOP="${B601_CAM_TOP:-2610057}"
+# front 倒装（画面上下颠倒），取流时转 180° 扶正；hand/top 方向正常，不填
+export B601_CAM_FRONT_ROTATION="${B601_CAM_FRONT_ROTATION:-180}"

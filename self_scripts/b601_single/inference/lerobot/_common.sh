@@ -50,9 +50,12 @@ B601_CAM_FRONT_DEV="$(b601_cam_dev "$B601_CAM_FRONT_SN")"
 B601_CAM_TOP_DEV="$(b601_cam_dev "$B601_CAM_TOP_SN")"
 B601_CAMERA_DEVS=( "$B601_CAM_HAND_DEV" "$B601_CAM_FRONT_DEV" "$B601_CAM_TOP_DEV" )
 # 相机名 → 设备路径（--robot.cameras 的取值，dracus 解析）
+# front 视角倒装：在相机层转 180°（cv2.rotate，见 cameras/opencv/camera_opencv.py 的 rotation），
+# 策略/显示/VQA 拿到的都是转正后的图。要 A/B 对比就 B601_FRONT_ROTATION=0。
+B601_FRONT_ROTATION="${B601_FRONT_ROTATION:-180}"
 CAMERAS="{
   hand: {type: opencv, index_or_path: $B601_CAM_HAND_DEV, width: 640, height: 480, fps: 30, fourcc: MJPG},
-  front: {type: opencv, index_or_path: $B601_CAM_FRONT_DEV, width: 640, height: 480, fps: 30, fourcc: MJPG},
+  front: {type: opencv, index_or_path: $B601_CAM_FRONT_DEV, width: 640, height: 480, fps: 30, fourcc: MJPG, rotation: $B601_FRONT_ROTATION},
   top: {type: opencv, index_or_path: $B601_CAM_TOP_DEV, width: 640, height: 480, fps: 30, fourcc: MJPG}
 }"
 
