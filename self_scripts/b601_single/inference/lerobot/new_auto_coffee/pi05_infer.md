@@ -1,5 +1,5 @@
 在 kfzbox 上依次跑（每段之间要人工复原现场，所以别用无停顿的 for 循环）。
-默认权重是 250 集 run 的 12k（`expo012000_250ep`，6 任务已训练）：
+默认权重是 250 集 run 的 15k（`~/1125_act_pi05/expo015000_250ep`，6 任务已训练）：
 
     ssh kfzbox
     cd ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee

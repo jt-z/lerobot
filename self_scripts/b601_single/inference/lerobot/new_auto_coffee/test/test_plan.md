@@ -386,23 +386,23 @@ bash run_coffee.sh americano 2 --policy act
 
 ---
 
-## T11 C1/C3 占位检查 🟢
+## T11 权重未就绪拦截 🟢
 
-**目的**：确认未就绪权重会在动机器人之前被拦住。
+**目的**：确认权重缺失时会在动机器人之前被拦住（把路径故意指到不存在的目录验证）。
 
 ```bash
 cd "$NEW_AUTO"
-bash run_subtask.sh C1 --policy act --yes
+B601_ACT_CKPT_C1=/nonexistent bash run_subtask.sh C1 --policy act --yes
 echo "rc=$?"
 ```
 
 **预期**：
 
-- 打印 `❌ ACT 权重未就绪：/home/jt/LX/pai0/act_expo_C1_6task/...`
+- 打印 `❌ ACT 权重未就绪：/nonexistent`
 - `rc=4`
 - 不启动 `subtask_supervisor.py`，不动机器人
 
-C3 同理。权重到位后，把 `B601_ACT_CKPT_C1/C3` 指向真实目录，再按 T10 验证。
+正常路径（`coffee_task_table.sh` 默认的 `~/1125_act_pi05/new_act/act_250ep_*`）应通过检查，按 T10 验证。
 
 ---
 
@@ -415,9 +415,9 @@ cd "$NEW_AUTO"
 bash run_subtask.sh C2 --policy pi05 --timeout 60
 ```
 
-**预期**：能加载 12k 权重（`expo012000_250ep`）并执行；退出码 0 或 3（超时）。
+**预期**：能加载 15k 权重（`~/1125_act_pi05/expo015000_250ep`）并执行；退出码 0 或 3（超时）。
 
-**注意**：每个子任务都会重新加载 8.7GB 权重，整杯会很慢；现在 6 个任务都在 12k 的训练集内，
+**注意**：每个子任务都会重新加载 8.7GB 权重，整杯会很慢；现在 6 个任务都在 15k 的训练集内，
 但 C3 只有 10 集，效果仍是最弱的一项。
 
 ---

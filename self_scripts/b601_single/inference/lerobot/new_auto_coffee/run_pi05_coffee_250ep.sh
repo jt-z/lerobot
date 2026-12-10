@@ -1,12 +1,12 @@
 #!/bin/bash
-# B601-RS 真机推理：用 **250 集 run 的 pi0.5 权重**（默认 12k：expo012000_250ep）跑 6 个子任务
+# B601-RS 真机推理：用 **250 集 run 的 pi0.5 权重**（默认 15k：~/1125_act_pi05/expo015000_250ep）跑 6 个子任务
 #
 # 结论先说：6 个子任务共用同一份权重，切换子任务**只换 prompt**（--task 文本），
-#           不需要重训、也不需要复制机份权重；12k 的 bf16 全量权重已覆盖全部 6 个技能。
+#           不需要重训、也不需要复制机份权重；15k 的 bf16 全量权重已覆盖全部 6 个技能。
 #
 # 底层仍是 ../run_pi05_coffee_expo.sh（相机 rename_map / lite 包装器 / CAN·相机·校准自检
 # / base 策略 / sync 推理全部不变），本脚本只做三件事：
-#   1. 把 MODEL_PATH 指到 250 集 run 的 expo012000_250ep，并带上它自己的 sha256；
+#   1. 把 MODEL_PATH 指到 250 集 run 的 expo015000_250ep，并带上它自己的 sha256；
 #   2. 把 TRAINED_TASKS 放成 6 个（旧 102 集权重的默认只声明 A1,B1,B2,C2，C1/C3 会被拦）；
 #   3. 把「TASK 短名 / 数据集 task_index」翻译成 base 脚本的 TASK_ID，并核对 prompt 逐字一致。
 #
@@ -20,11 +20,12 @@
 #   TASK=A1 ./run_pi05_coffee_250ep.sh            # 空杯→接水盘
 #   TASK=C3 DURATION=120 ./run_pi05_coffee_250ep.sh
 #   TI=5 ./run_pi05_coffee_250ep.sh               # 用数据集 task_index 选（0..5）
-#   MODEL_PATH=$HOME/pi05_bf16/expo009000_250ep EXPECT_SHA256=a9803454... ./run_pi05_coffee_250ep.sh  # 退回 9k
+#   MODEL_PATH=$HOME/pi05_bf16/expo012000_250ep EXPECT_SHA256=f7066926... ./run_pi05_coffee_250ep.sh  # 退回备份的 12k
 #   VERIFY_SHA=1 ./run_pi05_coffee_250ep.sh       # 上机前校验 sha256（8.7GB，约 15 秒）
 #
 # 权重改名约定的对照（务必别混）：
-#   250 集 run：expo009000_250ep / expo012000_250ep   ← 带 _250ep，本脚本用
+#   250 集 run：expo015000_250ep（当前默认）/ expo012000_250ep / expo009000_250ep   ← 带 _250ep
+#              12k、9k 已备份到 ~/weights_bak_20261125_old/
 #   102 集旧 run：expo008000 / expo012000             ← 无后缀，4 任务
 #
 # 数据集/权重对应关系见 README.md 与 1115新场景咖啡机/07_9k权重合并与3060验证_20261120.md
@@ -41,9 +42,9 @@ if [ -d "$_B601_ENV_BIN" ]; then
   export PATH="$_B601_ENV_BIN:$PATH"
 fi
 
-# 默认 12k：6 任务均已训练；9k 与 12k 同锚点对比 5/6 任务更优（均值 2.416→2.319°）
-MODEL_PATH="${MODEL_PATH:-$HOME/pi05_bf16/expo012000_250ep}"
-EXPECT_SHA256="${EXPECT_SHA256:-f70669263aed4ae1908dddda97362ba47861cff354b630ece37a0e1ef130c541}"
+# 默认 15k：6 任务均已训练（1124/1125 新场景咖啡机权重）
+MODEL_PATH="${MODEL_PATH:-$HOME/1125_act_pi05/expo015000_250ep}"
+EXPECT_SHA256="${EXPECT_SHA256:-41aeb8acd057b32aa955eddbe0d5c3921b6205b82a24247ff0f84d874d922af3}"
 TRAINED_TASKS="${TRAINED_TASKS:-A1,B1,B2,C1,C2,C3}"
 CHECK_TEXT="${CHECK_TEXT:-1}"
 
@@ -95,11 +96,14 @@ fi
 # ---------- 参数自检 ----------
 [ -f "$BASE" ] || { echo "❌ 找不到底层脚本：$BASE"; exit 3; }
 [ -f "$MODEL_PATH/model.safetensors" ] || { echo "❌ 权重不存在：$MODEL_PATH/model.safetensors"; print_table; exit 3; }
+if [ "$MODEL_PATH" != "$HOME/1125_act_pi05/expo015000_250ep" ] && [ "${EXPECT_SHA256}" = "41aeb8acd057b32aa955eddbe0d5c3921b6205b82a24247ff0f84d874d922af3" ]; then
+  echo "⚠️  已换 MODEL_PATH 但 EXPECT_SHA256 还是 expo015000_250ep 的；VERIFY_SHA=1 会校验失败"
+fi
 if [ "$MODEL_PATH" != "$HOME/pi05_bf16/expo009000_250ep" ] && [ "${EXPECT_SHA256}" = "a9803454d9746c94786b47b47dc54da53922fd75d60964e28518935e45ffe9db" ]; then
   echo "⚠️  已换 MODEL_PATH 但 EXPECT_SHA256 还是 expo009000_250ep 的；VERIFY_SHA=1 会校验失败"
 fi
 if [ "$MODEL_PATH" != "$HOME/pi05_bf16/expo012000_250ep" ] && [ "${EXPECT_SHA256}" = "f70669263aed4ae1908dddda97362ba47861cff354b630ece37a0e1ef130c541" ]; then
-  echo "⚠️  已换 MODEL_PATH 但 EXPECT_SHA256 还是 expo012000_250ep 的；VERIFY_SHA=1 会校验失败"
+  echo "⚠️  已换 MODEL_PATH 但 EXPECT_SHA256 还是 expo012000_250ep（备份档）的；VERIFY_SHA=1 会校验失败"
 fi
 
 if [ "$CHECK_TEXT" = "1" ] && [ -d "$DS_ROOT/meta" ]; then

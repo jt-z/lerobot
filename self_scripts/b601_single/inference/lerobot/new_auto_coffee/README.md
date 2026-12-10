@@ -18,7 +18,7 @@
 | `systemd/coffee-agent.service` | 用户级 systemd 单元：崩溃自动重启、开机自启 |
 | `run_act_task.sh` | ACT 后端公共入口（读任务表） |
 | `run_act_<ID>.sh` | 旧入口兼容层，等价于 `run_act_task.sh <ID>` |
-| `run_pi05_coffee_250ep.sh` | pi0.5 后端入口：250 集 12k 权重 + 六任务 prompt 选择 |
+| `run_pi05_coffee_250ep.sh` | pi0.5 后端入口：250 集 15k 权重 + 六任务 prompt 选择 |
 | `run_act_coffee.sh` | 旧的单任务派发器，现在委托 `run_subtask.sh` |
 | `_act_expo_common.sh` | ACT 推理参数与环境检查 |
 
@@ -46,20 +46,22 @@ bash run_coffee.sh hot_water 2 --dry-run
 
 ## 子任务与 ACT 权重
 
-| 任务 | 含义 | ACT 权重 | 状态 |
-|---|---|---|---|
-| A1 | 端空杯 → 咖啡机托盘 → 回零位 | `act_expo_A1_20261119/checkpoints/003100` | 已到位 |
-| B1 | 选 Hot Water → Start → 回零位 | `act_expo_B1_20261119/checkpoints/002600` | 已到位 |
-| B2 | 选 Americano → Start → 回零位 | `act_expo_B2_20261119/checkpoints/001800` | 已到位 |
-| C1 | 满杯 → 杯位 1 → 回零位 | `act_expo_C1_6task/checkpoints/last` | 六任务重训占位 |
-| C2 | 满杯 → 杯位 2 → 回零位 | `act_expo_C2_20261119/checkpoints/001800` | 已到位 |
-| C3 | 满杯 → 杯位 3 → 回零位 | `act_expo_C3_6task/checkpoints/last` | 六任务重训占位 |
+权重根目录 `$HOME/1125_act_pi05/new_act`（可用 `B601_ACT_ROOT` 覆盖），六任务各一份 `pretrained_model`。
 
-C1/C3 的占位路径在 `coffee_task_table.sh` 里。权重到位后二选一：
+| 任务 | 含义 | ACT 权重目录 | 状态 |
+|---|---|---|---|
+| A1 | 端空杯 → 咖啡机托盘 → 回零位 | `act_250ep_empty2tray_007600` | 7600 步 / 80 集 |
+| B1 | 选 Hot Water → Start → 回零位 | `act_250ep_hotwater_003500` | 3500 步 / 40 集 |
+| B2 | 选 Americano → Start → 回零位 | `act_250ep_americano_003500` | 3500 步 / 40 集 |
+| C1 | 满杯 → 杯位 1 → 回零位 | `act_250ep_cup2area1_002900` | 2900 步 / 40 集 |
+| C2 | 满杯 → 杯位 2 → 回零位 | `act_250ep_cup2area2_003300` | 3300 步 / 40 集 |
+| C3 | 满杯 → 杯位 3 → 回零位 | `act_250ep_cup2area3_000800` | 800 步 / 10 集（最不可靠） |
+
+临时换某一份权重：
 
 ```bash
 export B601_ACT_CKPT_C1=/path/to/pretrained_model   # 临时覆盖
-# 或直接改 coffee_task_table.sh 里的默认路径
+# 或直接改 coffee_task_table.sh 里的默认路径 / B601_ACT_ROOT
 ```
 
 ## 三种执行方式
@@ -67,19 +69,23 @@ export B601_ACT_CKPT_C1=/path/to/pretrained_model   # 临时覆盖
 | policy | 后端 | 说明 |
 |---|---|---|
 | `act`（默认） | 每个任务独立的 ACT 权重 | 走 `lerobot-rollout --strategy.type=base --inference.type=sync` |
-| `replay` | 数据集 episode 原样回放 | 默认取该任务中间编号的 episode（B1 取中间集的前一集）；默认开启 rerun 可视化（三路相机），无相机/无显示时设 `B601_REPLAY_RERUN=0` |
-| `pi05` | 单个 pi0.5 权重 + prompt | 默认 `$HOME/pi05_bf16/expo012000_250ep`（250 集 12k，六任务已训练）；换档走 `B601_PI05_MODEL` + `B601_PI05_EXPECT_SHA` |
+| `replay` | 数据集 episode 原样回放 | 默认回放固定 episode（B1/B2/C1/C2 在任务表里人工指定，A1/C3 自动取中间集）；默认开启 rerun 可视化（三路相机），无相机/无显示时设 `B601_REPLAY_RERUN=0` |
+| `pi05` | 单个 pi0.5 权重 + prompt | 默认 `$HOME/1125_act_pi05/expo015000_250ep`（250 集 15k，六任务已训练）；换档走 `B601_PI05_MODEL` + `B601_PI05_EXPECT_SHA` |
 
-replay 的 episode 默认取该任务所有 episode 的**中间编号**（中间批次通常更稳；B1 取中间集的前一集），
-250 集版结果：A1=159、B1=46、B2=77、C1=136、C2=98、C3=245，时长都在 40 秒内。
+replay 的 episode：B1/B2/C1/C2 由 `coffee_task_table.sh` 里的 `coffee_task_fixed_episode` 固定指定，
+A1/C3 取该任务所有 episode 的**中间编号**。
+250 集版结果：A1=159、B1=205、B2=213、C1=233、C2=225、C3=245（约 23–32 秒，都在 40 秒上限内）。
 需要指定某一条时用 `--episode N` 或 `B601_REPLAY_EPISODE_<ID>=N`。
 
 ### pi0.5 权重（250 集 run）
 
 | 档位 | 目录 | sha256（前 16 位） | 说明 |
 |---|---|---|---|
-| 12k（默认） | `$HOME/pi05_bf16/expo012000_250ep` | `f70669263aed4ae1` | 6/6 任务已训练；同锚点对比 9k，5/6 任务更优，均值 2.416→2.319° |
-| 9k | `$HOME/pi05_bf16/expo009000_250ep` | `a9803454d9746c94` | 6/6 任务已训练，上一档 |
+| 15k（默认） | `$HOME/1125_act_pi05/expo015000_250ep` | `41aeb8acd057b32a` | 6/6 任务已训练，250 集 run 最后一档 |
+| 12k（备份） | `$HOME/pi05_bf16/expo012000_250ep` | `f70669263aed4ae1` | 6/6 任务已训练；同锚点对比 9k，5/6 任务更优，均值 2.416→2.319° |
+| 9k（备份） | `$HOME/pi05_bf16/expo009000_250ep` | `a9803454d9746c94` | 6/6 任务已训练，上一档 |
+
+12k / 9k 及旧 ACT 权重已备份到 `~/weights_bak_20261125_old/`（含 sha256 清单，见其中 `MANIFEST.txt`）。
 
 ⚠️ 带 `_250ep` 的是 250 集 run；102 集旧 run 的 `expo008000` / `expo012000`（无后缀）只训了 4 个任务，换档时别混。
 
@@ -87,8 +93,8 @@ replay 的 episode 默认取该任务所有 episode 的**中间编号**（中间
 
 ```bash
 TASK=A1 DURATION=180 bash run_pi05_coffee_250ep.sh
-MODEL_PATH=$HOME/pi05_bf16/expo009000_250ep \
-  EXPECT_SHA256=a9803454d9746c94786b47b47dc54da53922fd75d60964e28518935e45ffe9db \
+MODEL_PATH=$HOME/pi05_bf16/expo012000_250ep \
+  EXPECT_SHA256=f70669263aed4ae1908dddda97362ba47861cff354b630ece37a0e1ef130c541 \
   TASK=C3 DURATION=120 bash run_pi05_coffee_250ep.sh
 ```
 
@@ -266,6 +272,11 @@ bash run_subtask.sh C2 --yes || exit $?
 
 ## 验证记录
 
+- 2026-11-25：切换到 `~/1125_act_pi05` 新权重（ACT 6 份 250 集 + pi0.5 15k）。离线核验：
+  6 份 ACT `sha256` 与 `new_act/_manifest.tsv` 一致、`ACTPolicy.from_pretrained` 全部加载成功
+  （51.6M 参数 / chunk 100 / n_action_steps 100）；pi0.5 `expo015000_250ep` sha `41aeb8ac…` 一致，
+  `pi05_lite` 加载 813 张量全部匹配、显存 6.99GB、≈500ms/chunk；六条 prompt 与各 `TASK_TEXT.txt`
+  逐字一致；旧 ACT + 12k/9k 已备份到 `~/weights_bak_20261125_old/`。
 - 2026-11-19：ACT A1/B1/B2/C2 权重落地，`sha256sum` 与训练端一致；`bash -n`、`py_compile` 通过。
 - 2026-11-19：`run_coffee.sh --dry-run`、六任务 replay episode 自动解析、监督器超时/正常/错误退出码已离线验证。
 - 2026-11-20：Phase 1 常驻 agent（`coffee_agent.py` + `run_coffee_agent.sh`）离线验证：
