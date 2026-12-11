@@ -1,8 +1,10 @@
 推理脚本已经写好，是独立的新脚本，旧的 run_pi05_coffee_expo.sh / run_pi05_coffee_250ep.sh 一个字没动。权重也传完了 。
 
 一、脚本（kfzbox 上）
-  ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee/
+  ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/g4_2026-12_new_data/
     run_pi05_coffee_touch.sh     ← 新派发器（唯一入口）
+    run_pi05_coffee_full.sh      ← 整单 full_order 入口
+  ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime/
     prime_entry.py               ← 推理进程内的入口包装：connect 之后先摆位，再交给策略
     prime_to_task_pose.py        ← 单独摆位 / --dry-run 看计划（正式流程不再用它连机器人）
     task_start_poses.tsv         ← 11 个任务各自的真实首帧位姿

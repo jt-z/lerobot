@@ -35,7 +35,7 @@ set -e  # 遇到错误立即退出
 set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../../.." && pwd)"
 
 # 某些 IDE 终端会把自带的老 libstdc++ 注入 LD_LIBRARY_PATH，导致 pyrealsense2 报 GLIBCXX 缺失
 if [ -n "${LD_LIBRARY_PATH:-}" ]; then
@@ -49,7 +49,7 @@ _B601_ACTION_TRACE_ENV="${ACTION_TRACE:-}"
 _B601_TASK_DESC_ENV="${TASK_DESCRIPTION:-}"
 
 . "$REPO_ROOT/self_scripts/b601_common/_env.sh"
-. "$SCRIPT_DIR/_common.sh"
+. "$SCRIPT_DIR/../_common.sh"
 
 # ==================== 模型 ====================
 MODEL_PATH="${MODEL_PATH:-/home/jt/pi05_bf16/expo008000}"

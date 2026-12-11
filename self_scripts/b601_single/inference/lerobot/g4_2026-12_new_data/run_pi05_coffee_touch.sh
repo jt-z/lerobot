@@ -24,8 +24,8 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # 底层入口按权重的相机键选：
 #   run_pi05_coffee12k.sh  权重输入是 observation.images.{front,hand,top}，不做 rename（coffee12k/coffee_mix12k）
 #   run_pi05_coffee_expo.sh 权重输入是 openpi 的 base_0_rgb/...，靠 rename_map 改名（expo/250ep 那批，带 adapter）
-BASE="${BASE:-$SCRIPT_DIR/../run_pi05_coffee12k.sh}"
-PRIME_PY="$SCRIPT_DIR/prime_to_task_pose.py"
+BASE="${BASE:-$SCRIPT_DIR/run_pi05_coffee12k.sh}"
+PRIME_PY="$SCRIPT_DIR/../runtime/prime_to_task_pose.py"
 POSES="$SCRIPT_DIR/task_start_poses.tsv"
 [ -x "$BASE" ] || { echo "❌ 找不到底层脚本 $BASE"; exit 1; }
 [ -f "$PRIME_PY" ] || { echo "❌ 找不到摆位脚本 $PRIME_PY"; exit 1; }
@@ -105,8 +105,8 @@ echo "权重        : $MODEL_PATH"
 
 # ---------- 3. 摆到真实首帧位姿（放进推理进程内做，见 prime_entry.py） ----------
 PRIME="${PRIME:-1}"
-if [ -f "$SCRIPT_DIR/prime_entry.py" ]; then
-  PRIME_ENTRY="$SCRIPT_DIR/prime_entry.py"
+if [ -f "$SCRIPT_DIR/../runtime/prime_entry.py" ]; then
+  PRIME_ENTRY="$SCRIPT_DIR/../runtime/prime_entry.py"
 else
   PRIME_ENTRY=""
 fi
@@ -120,7 +120,7 @@ if [ "${PRIME_DRY:-0}" = "1" ]; then
 fi
 
 if [ "$PRIME" = "1" ]; then
-  [ -n "$PRIME_ENTRY" ] || { echo "❌ 找不到 $SCRIPT_DIR/prime_entry.py"; exit 1; }
+  [ -n "$PRIME_ENTRY" ] || { echo "❌ 找不到 $SCRIPT_DIR/../runtime/prime_entry.py"; exit 1; }
   if [ "${LITE_LOAD:-1}" != "1" ]; then
     echo "❌ PRIME=1 依赖 ENTRY_WRAPPER（prime_entry.py），需要 LITE_LOAD=1；"
     echo "   显存够想用原生加载就设 PRIME=0 自己手摆。"

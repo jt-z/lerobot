@@ -12,12 +12,11 @@
 #   DUR_A1=240 bash run_all_tasks_seq.sh             # 改某段时长（默认见下表）
 #
 # 单段手跑（等价）：
-#   TASK=A1 DURATION=180 ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee/run_pi05_coffee_250ep.sh
+#   TASK=A1 DURATION=180 ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/g3_2026-11_coffee_expo/run_pi05_coffee_250ep.sh
 
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-RUN="${RUN:-$HERE/new_auto_coffee/run_pi05_coffee_250ep.sh}"
-[ -f "$RUN" ] || RUN="$HERE/run_pi05_coffee_250ep.sh"   # 兼容脚本被挪到 new_auto_coffee/ 之前的布局
+RUN="${RUN:-$HERE/run_pi05_coffee_250ep.sh}"
 ORDER=${ORDER:-A1 C2 C1 B2 B1 C3}
 
 dur_of() {

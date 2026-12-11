@@ -33,7 +33,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-BASE="$(cd "$SCRIPT_DIR/.." && pwd)/run_pi05_coffee_expo.sh"
+BASE="$(cd "$SCRIPT_DIR" && pwd)/run_pi05_coffee_expo.sh"
 DS_ROOT="${DS_ROOT:-/home/jt/b601_data/b601_pi05_coffee_expo_20261118_181510}"
 
 # 与底层脚本同版本的环境（这里的 python3 用于 prompt 逐字核对，需要 pandas）

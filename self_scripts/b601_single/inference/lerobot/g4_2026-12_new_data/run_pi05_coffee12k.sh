@@ -31,7 +31,7 @@ set -e  # 遇到错误立即退出
 set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../../.." && pwd)"
 
 # 某些 IDE 终端会把自带的老 libstdc++ 注入 LD_LIBRARY_PATH，导致 pyrealsense2 报 GLIBCXX 缺失
 if [ -n "${LD_LIBRARY_PATH:-}" ]; then
@@ -44,14 +44,14 @@ _B601_INFERENCE_TYPE_ENV="${INFERENCE_TYPE:-}"
 _B601_ACTION_TRACE_ENV="${ACTION_TRACE:-}"
 _B601_TASK_DESC_ENV="${TASK_DESCRIPTION:-}"
 
-# front 倒装：取流层转 180° 扶正（与采集、new_auto_coffee/run_pi05_coffee_touch.sh 链路一致；
+# front 倒装：取流层转 180° 扶正（与采集、run_pi05_coffee_touch.sh 链路一致；
 # 三方共用同一份 _common.sh，默认值也是 180，这里显式写出来只为可读/可覆盖）。
 # ⚠️ 必须在 source _common.sh 之前设定：CAMERAS 的 JSON 是在 source 时一次性拼好的。
 B601_FRONT_ROTATION="${B601_FRONT_ROTATION:-180}"
 export B601_FRONT_ROTATION
 
 . "$REPO_ROOT/self_scripts/b601_common/_env.sh"
-. "$SCRIPT_DIR/_common.sh"
+. "$SCRIPT_DIR/../_common.sh"
 
 # ==================== 模型 ====================
 MODEL_PATH="${MODEL_PATH:-$HOME/pi05_bf16/coffee12k}"
@@ -117,10 +117,10 @@ TASK_DESCRIPTION="${_B601_TASK_DESC_ENV:-${TASKS[$TASK_INDEX]}}"
 # 为什么要在推理进程内摆位：lerobot-rollout 的 robot.connect() 会 bus.disable_all() 再 enable_all()，
 # 臂不在零位时这段失能窗口会让它掉下来。所以用 prime_entry.py 作为 ENTRY_WRAPPER，
 # 在 connect() 之后、策略启动之前做一次关节空间 ramp（同一条 CAN、同一进程）。
-PRIME_PY="$SCRIPT_DIR/new_auto_coffee/prime_to_task_pose.py"
-PRIME_ENTRY="$SCRIPT_DIR/new_auto_coffee/prime_entry.py"
+PRIME_PY="$SCRIPT_DIR/../runtime/prime_to_task_pose.py"
+PRIME_ENTRY="$SCRIPT_DIR/../runtime/prime_entry.py"
 PY="${PY:-$HOME/dev/miniforge3/envs/lerobot_b601/bin/python}"
-POSES="${POSES_FILE:-$SCRIPT_DIR/new_auto_coffee/task_start_poses_coffee_merged.tsv}"
+POSES="${POSES_FILE:-$SCRIPT_DIR/task_start_poses_coffee_merged.tsv}"
 PRIME="${PRIME:-1}"                    # 1=自动摆位（默认） 0=自己手摆
 PRIME_STEPS="${PRIME_STEPS:-90}"       # 30fps 下 90 步 ≈ 3 s
 PRIME_MAX_DELTA="${PRIME_MAX_DELTA:-90}"   # 零位到各起点约 40~62°，留余量

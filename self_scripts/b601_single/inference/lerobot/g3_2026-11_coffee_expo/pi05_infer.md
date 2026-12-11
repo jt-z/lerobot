@@ -2,7 +2,7 @@
 默认权重是 250 集 run 的 15k（`~/1125_act_pi05/expo015000_250ep`，6 任务已训练）：
 
     ssh kfzbox
-    cd ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee
+    cd ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/g3_2026-11_coffee_expo
 
     TASK=A1 DURATION=180 ./run_pi05_coffee_250ep.sh     # 空杯 → 接水盘
     TASK=C2 DURATION=120 ./run_pi05_coffee_250ep.sh     # 满杯 → 放置区 2

@@ -18,7 +18,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # 底层入口按权重的相机键选：coffee12k/coffee_mix12k 是 observation.images.{front,hand,top}，
 # 用 run_pi05_coffee12k.sh；expo/250ep 那批带 rename_map 才用 run_pi05_coffee_expo.sh。
-BASE="${BASE:-$SCRIPT_DIR/../run_pi05_coffee12k.sh}"
+BASE="${BASE:-$SCRIPT_DIR/run_pi05_coffee12k.sh}"
 POSES="$SCRIPT_DIR/full_order_start_poses.tsv"
 DS="${DATASET:-$SCRIPT_DIR/../../../../../lx/b601_pi05_coffee_full_order_20261208_100802}"
 PY="${PY:-$HOME/dev/miniforge3/envs/lerobot_b601/bin/python}"
@@ -109,7 +109,7 @@ if [ "$PRIME" = "1" ]; then
   export PRIME_STEPS="${PRIME_STEPS:-90}"
   export PRIME_MAX_DELTA="${PRIME_MAX_DELTA:-90}"
   [ "${PRIME_FORCE:-0}" = "1" ] && export PRIME_FORCE=1
-  export LITE_WRAPPER="$SCRIPT_DIR/prime_entry.py"
+  export LITE_WRAPPER="$SCRIPT_DIR/../runtime/prime_entry.py"
 else
   echo "PRIME=0：跳过摆位，从零位直接跑（全任务起点本来就≈零位）"
 fi

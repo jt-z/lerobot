@@ -18,7 +18,7 @@
 | `systemd/coffee-agent.service` | 用户级 systemd 单元：崩溃自动重启、开机自启 |
 | `run_act_task.sh` | ACT 后端公共入口（读任务表） |
 | `run_act_<ID>.sh` | 旧入口兼容层，等价于 `run_act_task.sh <ID>` |
-| `run_pi05_coffee_250ep.sh` | pi0.5 后端入口：250 集 15k 权重 + 六任务 prompt 选择 |
+| `../g3_2026-11_coffee_expo/run_pi05_coffee_250ep.sh` | pi0.5 后端入口：250 集 15k 权重 + 六任务 prompt 选择（已归入第 3 代目录） |
 | `run_act_coffee.sh` | 旧的单任务派发器，现在委托 `run_subtask.sh` |
 | `_act_expo_common.sh` | ACT 推理参数与环境检查 |
 
