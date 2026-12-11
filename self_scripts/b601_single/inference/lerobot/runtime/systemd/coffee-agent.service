@@ -23,7 +23,7 @@
 
 [Unit]
 Description=Coffee subtask persistent inference agent (B601)
-Documentation=file:%h/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee/README.md
+Documentation=file:%h/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime/README.md
 # can0 由系统网络配置拉起，这里不依赖具体 unit，只在失败后按 Restart 重试
 After=network-online.target
 Wants=network-online.target
@@ -33,8 +33,8 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-WorkingDirectory=%h/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee
-ExecStart=/bin/bash %h/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee/run_coffee_agent.sh
+WorkingDirectory=%h/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime
+ExecStart=/bin/bash %h/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime/run_coffee_agent.sh
 # 崩溃/硬件初始化失败自动重启；正常 shutdown（exit 0）不重启
 Restart=on-failure
 RestartSec=5

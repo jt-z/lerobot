@@ -1,5 +1,5 @@
 #!/bin/bash
-# new_auto_coffee 三个 ACT 任务脚本的公共部分（被 run_act_A1.sh / run_act_B1.sh / run_act_B2.sh source）
+# runtime 三个 ACT 任务脚本的公共部分（被 run_act_A1.sh / run_act_B1.sh / run_act_B2.sh source）
 # 约定：调用方先设 TASK_ID / TASK_DESC / DEFAULT_CKPT / STEP_INFO / TITLE，再 act_expo_main "$@"
 #   $1 = 权重目录（默认 DEFAULT_CKPT）  $2 = 运行秒数（默认 300，0 = 不限）
 

@@ -2,7 +2,7 @@
 
 ## 1. 目标
 
-把 `new_auto_coffee` 的每个子任务从「起一个进程、加载权重、连相机/CAN」改成「`run_subtask.sh` 只发一条 unix socket 指令」。常驻进程持有机械臂、三路相机和策略权重，ACT 与 pi0.5 都常驻显存，消除单任务 14–16s 启动开销。
+把 `runtime` 的每个子任务从「起一个进程、加载权重、连相机/CAN」改成「`run_subtask.sh` 只发一条 unix socket 指令」。常驻进程持有机械臂、三路相机和策略权重，ACT 与 pi0.5 都常驻显存，消除单任务 14–16s 启动开销。
 
 **不是**每帧 RPC 推理。控制环仍在 agent 进程内用 lerobot 的 `BaseStrategy` 跑，保证时序与现有脚本完全一致。
 

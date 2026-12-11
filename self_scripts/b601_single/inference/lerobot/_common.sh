@@ -220,7 +220,7 @@ b601_print_trace_summary() {
 }
 
 # 开跑前的人工确认
-# B601_ASSUME_READY=1 供调度器（new_auto_coffee/run_subtask.sh）使用：总确认已在
+# B601_ASSUME_READY=1 供调度器（runtime/run_subtask.sh）使用：总确认已在
 # 流程开始时做过一次，子任务不再逐个停下来等 ENTER。
 b601_confirm_zero() {
   if [ "${B601_ASSUME_READY:-0}" = "1" ]; then

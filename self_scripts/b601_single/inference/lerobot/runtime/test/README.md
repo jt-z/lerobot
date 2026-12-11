@@ -12,7 +12,7 @@
 
 | 内容 | 路径 |
 |---|---|
-| 子任务 CLI | `/home/jt/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee` |
+| 子任务 CLI | `/home/jt/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime` |
 | 语音项目 | `/home/jt/dev/m260c-voice-assistant` |
 | 语音主文件 | `/home/jt/dev/m260c-voice-assistant/demo/coffee_voice_trigger.py` |
 | 数据集 | `/home/jt/b601_data/b601_pi05_coffee_expo_20261118_181510` |
@@ -23,7 +23,7 @@
 先跑离线自检（不动机器人）：
 
 ```bash
-cd /home/jt/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee/test
+cd /home/jt/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime/test
 bash run_offline_checks.sh
 ```
 

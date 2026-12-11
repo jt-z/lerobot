@@ -1,4 +1,4 @@
-# new_auto_coffee —— coffee_expo 六技能调度与推理
+# runtime —— coffee_expo 六技能调度与推理（常驻运行时）
 
 数据源：`b601_pi05_coffee_expo_20261118_181510`（250 集 / 6 个任务）。
 一个完整流程 = `A1 → B1/B2 → [人工确认萃取完成] → C1/C2/C3`，每个子任务可以独立选择
@@ -25,7 +25,7 @@
 ## 怎么跑
 
 ```bash
-cd ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee
+cd ~/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime
 
 # 整杯流程（人工在旁边监控）
 bash run_coffee.sh hot_water 2

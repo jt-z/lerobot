@@ -21,7 +21,7 @@
 通用变量：
 
 ```bash
-NEW_AUTO=/home/jt/dev/lerobot/self_scripts/b601_single/inference/lerobot/new_auto_coffee
+NEW_AUTO=/home/jt/dev/lerobot/self_scripts/b601_single/inference/lerobot/runtime
 VOICE=/home/jt/dev/m260c-voice-assistant
 PY=/home/jt/dev/miniforge3/envs/lerobot_b601/bin/python
 ```
