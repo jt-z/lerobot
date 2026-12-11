@@ -17,7 +17,7 @@
 set -e
 set -o pipefail
 
-source "$(dirname "$(readlink -f "$0")")/_common.sh"
+source "$(dirname "$(readlink -f "$0")")/../_common.sh"
 
 # ==================== 相机（覆盖 _common.sh 的默认值） ====================
 B601_CAMERA_DEVS=(

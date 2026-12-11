@@ -12,8 +12,7 @@
 #   bash run_act_place_area.sh 3 0               # area3，0 = 不限时，Ctrl+C 结束
 #   bash run_act_place_area.sh 1 <权重目录> 300   # 指定 pretrained_model（比如换 002000/004000 做对比）
 #
-# 也可以用三个包装脚本（等价于上面第一种写法）：
-#   bash run_act_area1.sh   / bash run_act_area2.sh   / bash run_act_area3.sh
+# 旧的 area1/2/3 包装脚本已删除，统一用本脚本的第一个参数选 area。
 
 set -e
 set -o pipefail
@@ -37,7 +36,7 @@ if [ -x "$_B601_ENV_BIN/lerobot-rollout" ]; then
   export PATH="$_B601_ENV_BIN:$PATH"
 fi
 
-source "$(dirname "$(readlink -f "$0")")/_common.sh"
+source "$(dirname "$(readlink -f "$0")")/../_common.sh"
 
 # ==================== 相机（覆盖 _common.sh 的默认值；与 run_act_devcams.sh 相同） ====================
 # 当前在机（2026-11-06 实测 by-id）：

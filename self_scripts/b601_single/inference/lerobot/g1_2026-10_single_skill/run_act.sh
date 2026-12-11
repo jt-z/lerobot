@@ -24,7 +24,7 @@
 set -e  # 遇到错误立即退出
 set -o pipefail  # 管道中任一命令失败则整体失败（配合 tee 使用）
 
-source "$(dirname "$(readlink -f "$0")")/_common.sh"
+source "$(dirname "$(readlink -f "$0")")/../_common.sh"
 
 # ==================== 权重选择 ====================
 CKPT_A800="/home/kf/LX/pai0/act_a800_8x_50k/checkpoints/050000/pretrained_model"

@@ -24,7 +24,7 @@ if [ -x "$_B601_ENV_BIN/lerobot-rollout" ]; then
   export PATH="$_B601_ENV_BIN:$PATH"
 fi
 
-source "$(dirname "$(readlink -f "$0")")/_common.sh"
+source "$(dirname "$(readlink -f "$0")")/../_common.sh"
 
 # ==================== 相机（覆盖 _common.sh 的默认值；与 run_act_devcams.sh 相同） ====================
 # 当前在机（2026-11-06 实测 by-id）：

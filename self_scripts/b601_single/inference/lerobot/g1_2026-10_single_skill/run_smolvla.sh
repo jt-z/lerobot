@@ -18,7 +18,7 @@
 set -e  # 遇到错误立即退出
 set -o pipefail  # 管道中任一命令失败则整体失败（配合 tee 使用）
 
-source "$(dirname "$(readlink -f "$0")")/_common.sh"
+source "$(dirname "$(readlink -f "$0")")/../_common.sh"
 
 # ==================== 模型配置 ====================
 MODEL_PATH="/home/kf/LX/pai0/smolvla_b601_20260910_164106_20260924/checkpoints/090000/pretrained_model"
