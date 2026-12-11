@@ -4,7 +4,7 @@
 
 | 目录 | 用什么 | 权重格式 | 入口 |
 |---|---|---|---|
-| `lerobot/` | lerobot-rollout，直连 can0 从臂 | lerobot `pretrained_model/` | `run_act.sh` / `run_smolvla.sh` / `run_pi05_lora.sh` / `run_xvla.sh`（公共逻辑在 `_common.sh`） |
+| `lerobot/` | lerobot-rollout，直连 can0 从臂 | lerobot `pretrained_model/` | 按代际分 `g1~g4` + `runtime/`，见 `lerobot/README.md`（公共逻辑在 `_common.sh`） |
 | `openpi/` | openpi / JAX policy server | openpi checkpoint（JAX，**不要**转成 lerobot 格式） | `serve_policy.py` + `run_rollout.sh` |
 | `tools/` | 一次性诊断，不启动策略 | — | `capture_obs.py` / `query_chunk.py` / `watch_state.py` |
 
@@ -13,7 +13,10 @@
 
 ## lerobot 路线（本机 4090 + can0 直连从臂）
 
-    cd self_scripts/b601_single/inference/lerobot
+`lerobot/` 内部按代码代际分目录（g1 单技能 / g2 分技能 / g3 coffee_expo / g4 新数据），
+跨代共用的常驻运行时在 `lerobot/runtime/`。下面是最早的第 1 代入口，仅作对照：
+
+    cd self_scripts/b601_single/inference/lerobot/g1_2026-10_single_skill
     bash run_act.sh                # ACT：默认 100k 权重
     bash run_act.sh a800           # 8×A800 训练 50k（462 集），不限时长
     bash run_act.sh A              # A/B：全量 462 集 / 50k，600 秒

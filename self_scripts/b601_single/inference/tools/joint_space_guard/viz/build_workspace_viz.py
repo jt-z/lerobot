@@ -28,7 +28,7 @@ from analyze_cartesian_space import CHAIN, fk_batch, load_chain  # noqa: E402
 
 # 与常驻 agent 的护栏保持同一组参数；失败时回退到同一默认值
 try:
-    _AGENT_DIR = os.path.abspath(os.path.join(HERE, "..", "..", "..", "lerobot", "new_auto_coffee"))
+    _AGENT_DIR = os.path.abspath(os.path.join(HERE, "..", "..", "..", "lerobot", "runtime"))
     sys.path.insert(0, _AGENT_DIR)
     from cartesian_guard import DEFAULT_BOX as CART_GUARD_BOX  # noqa: E402
 except Exception:  # noqa: BLE001

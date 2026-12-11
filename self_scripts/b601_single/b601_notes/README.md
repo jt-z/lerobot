@@ -150,7 +150,7 @@
 | pi05 权重 | `lx/output_pi05/007000/pretrained_model`（`003000` 截断，不可用） |
 | pi05 省显存包装器 | `lx/tools/pi05_lite.py` |
 | pi05 交接 / 时延文档 | `lx/PI05_HANDOFF.md`、`lx/PI05_LATENCY.md` |
-| ACT 分区推理 | `.../inference/lerobot/run_act_place_area.sh <1\|2\|3>` |
+| ACT 分区推理 | `.../inference/lerobot/g2_2026-11_panel_act/run_act_place_area.sh <1\|2\|3>` |
 | 推理日志 | `self_scripts/_logs/inference_b601_*.log` |
 
 ### pi05 子任务 → 命令
