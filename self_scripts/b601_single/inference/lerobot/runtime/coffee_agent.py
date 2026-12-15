@@ -26,6 +26,7 @@ CAN 1–2s、权重 0.6–2s）。本进程把这些一次性做好，`run_subta
     {"op":"zero"}
     {"op":"stop","reason":"ok|operator_fail|timeout|aborted"}
     {"op":"cup_gate","frames":5,"interval":0.2}
+    {"op":"phase_gate","phase":"drink_selected","frames":5,"interval":0.2,"params":{"drink":"espresso"}}
     {"op":"shutdown"}
 
 响应::
@@ -37,12 +38,16 @@ CAN 1–2s、权重 0.6–2s）。本进程把这些一次性做好，`run_subta
     {"event":"zeroing","task":"A1"}
     {"event":"zeroed","task":"A1","already":false}
     {"event":"cup_gate","ok":true,"yes":5,"n":5,"need":3,"votes":[1,1,1,1,1],"latency_ms":320}
+    {"event":"phase_gate","ok":true,"phase":"drink_selected","yes":5,"n":5,"need":3,"votes":[1,1,1,1,1],"latency_ms":320}
     {"event":"log","line":"..."}
     {"event":"done","task":"A1","result":"ok","exit_code":0,"elapsed_s":40.0,"trigger":"natural","run_id":1}
     {"event":"error","error":"busy|bad_request|internal","message":"..."}
 
 ``cup_gate`` 复用常驻的 front 相机抓末 N 帧，按 P2 + tight ROI 多数投票判定
 「空杯是否已放在托盘上」，不占用机械臂、不需要独立进程。
+
+``phase_gate`` 是 ``cup_gate`` 的泛化：按 phase_gate.PHASES 里的阶段配置
+（相机 / ROI / prompt / 阈值）对任意阶段做末 N 帧多数投票，供 order_fsm 逐阶段判定。
 
 ``switch`` 会先以 ``stop(switch)`` 结束当前会话并等待归零，再在同一机械臂/相机上
 启动新策略；旧会话的 ``done`` 被抑制。``zero`` 只停并归零，不启动新策略。
@@ -203,7 +208,7 @@ class CoffeeAgent:
         self._orig_load_policy = None
         self._preload_specs = _parse_preload(args.preload)
 
-        # 阶段一视觉判定：懒加载，首次 cup_gate 调用才占显存
+        # 阶段视觉判定：懒加载，首次 cup_gate / phase_gate 调用才占显存
         self._cup_gate: Any = None
         self._cup_gate_lock = threading.Lock()
 
@@ -412,6 +417,7 @@ class CoffeeAgent:
             busy = self._session is not None
             task = self._session.task if self._session else None
         gate = self._cup_gate
+        phases = list(getattr(gate, "phases", {}).keys()) if gate is not None else []
         return {
             "event": "health",
             "ok": True,
@@ -423,6 +429,10 @@ class CoffeeAgent:
                 "enabled": os.environ.get("B601_CUP_GATE", "1") != "0",
                 "loaded": bool(gate is not None and getattr(gate, "loaded", False)),
                 "model": str(getattr(gate, "model_path", "")) if gate is not None else "",
+            },
+            "phase_gate": {
+                "loaded": bool(gate is not None and getattr(gate, "loaded", False)),
+                "phases": phases,
             },
             "pid": os.getpid(),
             "uptime_s": round(time.monotonic() - self.started_at, 2),
@@ -929,40 +939,52 @@ class CoffeeAgent:
                 pass
             log.info("客户端已断开")
 
-    def _handle_cup_gate(self, req: dict, conn: socket.socket, wlock: threading.Lock) -> None:
-        """阶段一判定：复用常驻 front 相机抓末 N 帧，按 P2 + tight ROI 投票。"""
+    def _gate_ready(self, conn: socket.socket, wlock: threading.Lock, op: str) -> bool:
+        """cup_gate / phase_gate 公共前置检查：非自检、机械臂就绪且不 busy。"""
         if self.self_test or self.robot is None:
             self._send(conn, wlock, {"event": "error", "error": "self_test",
-                                     "message": "self-test 模式没有相机，无法 cup_gate"})
-            return
+                                     "message": f"self-test 模式没有相机，无法 {op}"})
+            return False
         with self._lock:
             busy = self._session is not None or self._handover
         if busy:
             self._send(conn, wlock, {"event": "error", "error": "busy",
                                      "message": "子任务正在执行，结束后再判定"})
+            return False
+        return True
+
+    @staticmethod
+    def _parse_frames_interval(req: dict) -> tuple[int, float]:
+        frames = max(1, min(int(req.get("frames", 5)), 15))
+        interval = max(float(req.get("interval", 0.2)), 0.0)
+        return frames, interval
+
+    def _get_gate(self) -> Any:
+        with self._cup_gate_lock:
+            if self._cup_gate is None:
+                import phase_gate as pg
+
+                self._cup_gate = pg.PhaseGate(device=self.device)
+                log.info("phase_gate 模型已加载：%s", self._cup_gate.model_path)
+            return self._cup_gate
+
+    def _capture_frames(self, camera: str, frames: int, interval: float) -> list[Any]:
+        shots = []
+        for i in range(frames):
+            shots.append(self.robot.get_observation()[camera])
+            if i + 1 < frames:
+                time.sleep(interval)
+        return shots
+
+    def _handle_cup_gate(self, req: dict, conn: socket.socket, wlock: threading.Lock) -> None:
+        """阶段一判定：复用常驻 front 相机抓末 N 帧，按 P2 + tight ROI 投票。"""
+        if not self._gate_ready(conn, wlock, "cup_gate"):
             return
         try:
-            frames = int(req.get("frames", 5))
-            interval = float(req.get("interval", 0.2))
-        except (TypeError, ValueError) as exc:
-            self._send(conn, wlock, {"event": "error", "error": "bad_request", "message": str(exc)})
-            return
-        frames = max(1, min(frames, 15))
-
-        try:
-            with self._cup_gate_lock:
-                if self._cup_gate is None:
-                    import cup_gate as cg
-
-                    self._cup_gate = cg.CupGate(device=self.device)
-                    log.info("cup_gate 模型已加载：%s", self._cup_gate.model_path)
-                gate = self._cup_gate
-                shots = []
-                for i in range(frames):
-                    shots.append(self.robot.get_observation()["front"])
-                    if i + 1 < frames:
-                        time.sleep(max(interval, 0.0))
-                res = gate.evaluate(shots)
+            frames, interval = self._parse_frames_interval(req)
+            gate = self._get_gate()
+            shots = self._capture_frames("front", frames, interval)
+            res = gate.evaluate(shots, phase="cup_on_tray")
         except Exception as exc:  # noqa: BLE001 - 取帧/显存错误都回给调用方
             log.error("cup_gate 失败：%s", exc, exc_info=True)
             self._send(conn, wlock, {"event": "error", "error": "internal",
@@ -972,6 +994,35 @@ class CoffeeAgent:
         log.info("cup_gate：ok=%s yes=%s/%s votes=%s",
                  res["ok"], res["yes"], res["n"], res["votes"])
         self._send(conn, wlock, {"event": "cup_gate", **res})
+
+    def _handle_phase_gate(self, req: dict, conn: socket.socket, wlock: threading.Lock) -> None:
+        """通用阶段判定：按 phase_gate.PHASES[phase] 的相机/ROI/prompt 做末 N 帧投票。"""
+        if not self._gate_ready(conn, wlock, "phase_gate"):
+            return
+        phase = str(req.get("phase", "")).strip()
+        params = req.get("params") or {}
+        if not isinstance(params, dict):
+            self._send(conn, wlock, {"event": "error", "error": "bad_request",
+                                     "message": "params 必须是 JSON 对象"})
+            return
+        try:
+            frames, interval = self._parse_frames_interval(req)
+            gate = self._get_gate()
+            camera = str(gate.spec(phase).get("camera", "front"))
+            shots = self._capture_frames(camera, frames, interval)
+            res = gate.evaluate(shots, phase=phase, params=params)
+        except ValueError as exc:
+            self._send(conn, wlock, {"event": "error", "error": "bad_request", "message": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001 - 取帧/显存错误都回给调用方
+            log.error("phase_gate 失败：%s", exc, exc_info=True)
+            self._send(conn, wlock, {"event": "error", "error": "internal",
+                                     "message": f"{type(exc).__name__}: {exc}"})
+            return
+
+        log.info("phase_gate[%s]：ok=%s yes=%s/%s votes=%s",
+                 phase, res["ok"], res["yes"], res["n"], res["votes"])
+        self._send(conn, wlock, {"event": "phase_gate", **res})
 
     def _handle_line(self, line: str, conn: socket.socket, wlock: threading.Lock) -> None:
         try:
@@ -991,6 +1042,8 @@ class CoffeeAgent:
             self._start_run(req, conn, wlock)
         elif op == "cup_gate":
             self._handle_cup_gate(req, conn, wlock)
+        elif op == "phase_gate":
+            self._handle_phase_gate(req, conn, wlock)
         elif op == "switch":
             self._start_switch(req, conn, wlock)
         elif op == "zero":

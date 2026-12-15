@@ -1,0 +1,68 @@
+{
+  "_说明": "每个阶段的 ROI/prompt/阈值覆盖。roi 为 null 表示暂用整幅画面（不可靠，现场务必标定）。坐标顺序 [x0, y0, x1, y1]，像素基于 640x480。标定方法：用 phase_gate.py --images 对正/负样本离线调，达到正样本多数 yes、负样本 0 误报再回填。",
+  "cup_on_tray": {
+    "camera": "front",
+    "roi": [310, 355, 575, 480],
+    "calibrated": true
+  },
+  "drink_selected": {
+    "camera": "top",
+    "calibrated": true,
+    "mode": "threshold",
+    "start_button": {"roi": [530, 106, 550, 122], "thr": 20},
+    "drinks": {
+      "espresso": {"indicator": [380, 78, 400, 90], "thr": 25},
+      "lungo": {"indicator": [415, 78, 431, 92], "thr": 25},
+      "americano": {"indicator": [444, 81, 459, 94], "thr": 25},
+      "latte": {"indicator": [468, 79, 486, 98], "thr": 41},
+      "hot_water": {"indicator": [546, 95, 559, 105], "thr": 32}
+    }
+  },
+  "volume_set": {
+    "camera": "top",
+    "calibrated": true,
+    "mode": "threshold",
+    "params_key": "volume",
+    "dots": {
+      "dot1": {"roi": [466, 104, 475, 108], "thr": 55},
+      "dot2": {"roi": [460, 102, 463, 104], "thr": 25},
+      "dot3": {"roi": [462, 99, 464, 101], "thr": 30}
+    },
+    "targets": {
+      "small": {"dot1": true, "dot2": false, "dot3": false},
+      "medium": {"dot1": true, "dot2": true, "dot3": false},
+      "large": {"dot1": true, "dot2": true, "dot3": true}
+    }
+  },
+  "bean_set": {
+    "camera": "top",
+    "calibrated": true,
+    "mode": "threshold",
+    "params_key": "bean",
+    "dots": {
+      "down": {"roi": [484, 108, 487, 110], "thr": 50},
+      "mid": {"roi": [486, 105, 488, 107], "thr": 55},
+      "up": {"roi": [489, 102, 490, 104], "thr": 60}
+    },
+    "targets": {
+      "1": {"down": true, "mid": false, "up": false},
+      "2": {"down": true, "mid": true, "up": false},
+      "3": {"down": true, "mid": true, "up": true}
+    }
+  },
+  "start_pressed": {
+    "camera": "front",
+    "roi": null,
+    "prompt": "Has dispensing started (Start pressed or liquid flowing)? Answer yes or no."
+  },
+  "brew_done": {
+    "camera": "front",
+    "roi": null,
+    "prompt": "Has dispensing finished (liquid stopped or cup filled)? Answer yes or no."
+  },
+  "area_placed": {
+    "camera": "front",
+    "roi": null,
+    "prompt": "Is the cup placed in cup placement area {area}? Answer yes or no."
+  }
+}
