@@ -27,6 +27,7 @@ CAN 1–2s、权重 0.6–2s）。本进程把这些一次性做好，`run_subta
     {"op":"stop","reason":"ok|operator_fail|timeout|aborted"}
     {"op":"cup_gate","frames":5,"interval":0.2}
     {"op":"phase_gate","phase":"drink_selected","frames":5,"interval":0.2,"params":{"drink":"espresso"}}
+    {"op":"place_gate","area":2,"frames":5,"interval":0.2,"extra_run_s":10}
     {"op":"shutdown"}
 
 响应::
@@ -39,6 +40,7 @@ CAN 1–2s、权重 0.6–2s）。本进程把这些一次性做好，`run_subta
     {"event":"zeroed","task":"A1","already":false}
     {"event":"cup_gate","ok":true,"yes":5,"n":5,"need":3,"votes":[1,1,1,1,1],"latency_ms":320}
     {"event":"phase_gate","ok":true,"phase":"drink_selected","yes":5,"n":5,"need":3,"votes":[1,1,1,1,1],"latency_ms":320}
+    {"event":"place_gate","ok":true,"area":2,"cup_ok":true}
     {"event":"log","line":"..."}
     {"event":"done","task":"A1","result":"ok","exit_code":0,"elapsed_s":40.0,"trigger":"natural","run_id":1}
     {"event":"error","error":"busy|bad_request|internal","message":"..."}
@@ -85,6 +87,7 @@ EXIT_CODES = {
     "timeout": 3,
     "error": 4,
     "aborted": 130,
+    "place_done": 0,
     "switch": 0,
     "zero": 0,
 }
@@ -97,6 +100,7 @@ TRIGGER_OF = {
     "aborted": "signal",
     "switch": "handover",
     "zero": "zero",
+    "place_done": "place_gate",
 }
 
 # 与 self_scripts/b601_single/inference/lerobot/_common.sh 完全一致（全 -1.0）
@@ -378,6 +382,27 @@ class CoffeeAgent:
         cfg.pretrained_path = path
         return cfg
 
+    @staticmethod
+    def _infer_rename_map(ckpt: str) -> dict[str, str]:
+        """按权重 config.json 的相机键决定是否套 expo 相机改名。
+
+        mix* 权重期望 front/hand/top（rename_map 为空）；旧 expo/250ep 权重期望
+        base_0_rgb/left_wrist_0_rgb/right_wrist_0_rgb，需要把机器人 front/hand/top 改名。
+        读不到配置时保守沿用 expo 映射（旧默认行为）。
+        """
+        try:
+            cfg = json.loads((Path(ckpt) / "config.json").read_text(encoding="utf-8"))
+            imgs = {
+                k.rsplit(".", 1)[-1]
+                for k in cfg.get("input_features", {})
+                if k.startswith("observation.images.")
+            }
+        except (OSError, ValueError, TypeError):
+            return dict(PI05_RENAME_MAP)
+        if imgs == {"front", "hand", "top"}:
+            return {}
+        return dict(PI05_RENAME_MAP)
+
     def _preload(self) -> None:
         for policy_type, path in self._preload_specs:
             try:
@@ -539,17 +564,25 @@ class CoffeeAgent:
         self._session_send(
             sess, {"event": "accepted", "task": task, "policy": policy, "run_id": sess.run_id}
         )
+        watch = req.get("watch")
         with self._lock:
             self._run_thread = threading.Thread(
                 target=self._run_worker,
-                args=(sess, timeout, prompt, ckpt, dataset, episode),
+                args=(sess, timeout, prompt, ckpt, dataset, episode, watch),
                 name=f"run-{task}",
                 daemon=True,
             )
             self._run_thread.start()
 
     def _run_worker(
-        self, sess: _Session, timeout: float, prompt: str, ckpt: str, dataset: str, episode: int
+        self,
+        sess: _Session,
+        timeout: float,
+        prompt: str,
+        ckpt: str,
+        dataset: str,
+        episode: int,
+        watch: dict | None = None,
     ) -> None:
         started = time.monotonic()
         result = "error"
@@ -560,7 +593,7 @@ class CoffeeAgent:
             elif sess.policy == "replay":
                 self._execute_replay(sess, timeout, dataset, episode)
             else:
-                self._execute_run(sess, timeout, prompt, ckpt)
+                self._execute_run(sess, timeout, prompt, ckpt, watch)
             if sess.reason is not None:
                 result = sess.reason
             else:
@@ -620,7 +653,8 @@ class CoffeeAgent:
             return
         ctx.hardware.initial_position = dict(self._home_position)
 
-    def _execute_run(self, sess: _Session, timeout: float, prompt: str, ckpt: str) -> None:
+    def _execute_run(self, sess: _Session, timeout: float, prompt: str, ckpt: str,
+                     watch: dict | None = None) -> None:
         from lerobot.rollout import RolloutConfig, build_rollout_context, create_strategy
         from lerobot.rollout.configs import BaseStrategyConfig
         from lerobot.rollout.inference import SyncInferenceConfig
@@ -631,7 +665,7 @@ class CoffeeAgent:
             rename_map: dict[str, str] = {}
         else:
             inference = SyncInferenceConfig()
-            rename_map = dict(PI05_RENAME_MAP)
+            rename_map = self._infer_rename_map(ckpt)
 
         cfg = RolloutConfig(
             robot=self.robot_cfg,
@@ -658,11 +692,25 @@ class CoffeeAgent:
         ctx = build_rollout_context(cfg, sess.stop_event)
         self._bind_home_position(sess.task, ctx)
         strategy = create_strategy(cfg.strategy)
+        # 放置类任务：并发 watcher 轮询「夹爪松爪 + 杯子在目标区」，命中则终止子任务
+        watch_stop = threading.Event()
+        watcher = None
+        if watch and watch.get("type") == "place_gate":
+            watcher = threading.Thread(
+                target=self._place_watch_worker,
+                args=(sess, watch, watch_stop),
+                name=f"watch-{sess.task}",
+                daemon=True,
+            )
+            watcher.start()
         try:
             strategy.setup(ctx)
             with (self._cart_guard.active() if self._cart_guard else nullcontext()):
                 strategy.run(ctx)
         finally:
+            watch_stop.set()
+            if watcher is not None:
+                watcher.join(timeout=2.0)
             # setup 失败也要 teardown：停掉 inference engine，并尽量把机械臂带回零位
             strategy.teardown(ctx)
             log.info(
@@ -1024,6 +1072,63 @@ class CoffeeAgent:
                  phase, res["ok"], res["yes"], res["n"], res["votes"])
         self._send(conn, wlock, {"event": "phase_gate", **res})
 
+    def _handle_place_gate(self, req: dict, conn: socket.socket, wlock: threading.Lock) -> None:
+        """放杯成功判定：top 相机 ROI 检测到杯子在目标区即命中（不依赖夹爪角度）。"""
+        if not self._gate_ready(conn, wlock, "place_gate"):
+            return
+        try:
+            area = int(req.get("area", 1))
+            frames, interval = self._parse_frames_interval(req)
+            chk = self._check_place(area, frames, interval)
+        except ValueError as exc:
+            self._send(conn, wlock, {"event": "error", "error": "bad_request", "message": str(exc)})
+            return
+        except Exception as exc:  # noqa: BLE001 - 取帧/夹爪读取错误都回给调用方
+            log.error("place_gate 失败：%s", exc, exc_info=True)
+            self._send(conn, wlock, {"event": "error", "error": "internal",
+                                     "message": f"{type(exc).__name__}: {exc}"})
+            return
+
+        log.info("place_gate[area=%d]：ok=%s cup_ok=%s", area, chk["ok"], chk["cup_ok"])
+        self._send(conn, wlock, {"event": "place_gate", "area": area, **chk})
+
+    def _check_place(self, area: int, frames: int, interval: float) -> dict:
+        """top 相机 ROI 检测杯子在目标区，返回 {ok, cup_ok, gate}（不依赖夹爪角度）。"""
+        gate = self._get_gate()
+        shots = self._capture_frames("top", frames, interval)
+        cup = gate.evaluate(shots, phase="area_placed", params={"area": area})
+        cup_ok = bool(cup.get("ok"))
+        return {
+            "ok": cup_ok,
+            "cup_ok": cup_ok,
+            "gate": cup,
+        }
+
+    def _place_watch_worker(self, sess: _Session, watch: dict, watch_stop: threading.Event) -> None:
+        """放置子任务的并发 watcher：先等 wait_s，再每 poll_s 检测一次，命中后再等 extra_run_s 后终止。"""
+        area = int(watch.get("area", 1))
+        wait_s = float(watch.get("wait_s", 5.0))
+        poll_s = float(watch.get("poll_s", 1.0))
+        frames = int(watch.get("frames", 5))
+        interval = float(watch.get("interval", 0.2))
+        extra_run_s = float(watch.get("extra_run_s", 10.0))
+        log.info("place_gate watcher 启动：area=%d wait=%.1fs poll=%.1fs extra_run=%.1fs",
+                 area, wait_s, poll_s, extra_run_s)
+        time.sleep(wait_s)
+        while not watch_stop.is_set() and not sess.stop_event.is_set():
+            try:
+                chk = self._check_place(area, frames, interval)
+                if chk["ok"] and not watch_stop.is_set():
+                    log.info("place_gate 命中：cup_ok=True，再让模型继续执行 %.1fs 后终止", extra_run_s)
+                    time.sleep(extra_run_s)
+                    if not watch_stop.is_set() and not sess.stop_event.is_set():
+                        sess.reason = "place_done"
+                        sess.stop_event.set()
+                    return
+            except Exception as exc:  # noqa: BLE001 - 单次检测失败忽略，下轮重试
+                log.warning("place_gate watcher 单次检测失败（忽略）：%s", exc)
+            time.sleep(poll_s)
+
     def _handle_line(self, line: str, conn: socket.socket, wlock: threading.Lock) -> None:
         try:
             req = json.loads(line)
@@ -1044,6 +1149,8 @@ class CoffeeAgent:
             self._handle_cup_gate(req, conn, wlock)
         elif op == "phase_gate":
             self._handle_phase_gate(req, conn, wlock)
+        elif op == "place_gate":
+            self._handle_place_gate(req, conn, wlock)
         elif op == "switch":
             self._start_switch(req, conn, wlock)
         elif op == "zero":
