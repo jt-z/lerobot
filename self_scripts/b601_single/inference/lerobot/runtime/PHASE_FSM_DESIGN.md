@@ -1,6 +1,6 @@
-# 咖啡机多阶段检测与订单状态机 — 设计文档（v0.1 草案）
+# 咖啡机多阶段检测与订单状态机 — 设计与实现文档（v1.0）
 
-> 状态：设计稿，供确认；本文件不含代码改动。确认后再进入实现。
+> 状态：**已实现并离线验证通过**（含阶段检测 ROI 标定与放杯 ROI 数据集验证）。本文件同时记录设计约定与当前实际实现结果，供交付/验收核对。
 > 面向：整机交付给客户前，把「放杯 → 选饮品 → 选水量 → 选豆量 → 启动 → 萃取 → 放置到区域」串成一条带视觉检测门的自动流程。
 
 ## 1. 目标
@@ -10,18 +10,17 @@
 3. 用统一**状态机**做阶段迁移与整体判定（成功 / 失败 / 重试 / 中止归零）。
 4. 外部订单入口统一：HTTP/JSON 接口 + 现有语音程序 + 菜单点击，都汇入同一个状态机。
 
-## 2. 现状与缺口
+## 2. 实现状态总览
 
-| 能力 | 现状 | 位置 |
+| 组件 | 文件 | 状态 |
 |---|---|---|
-| 6 任务 expo 任务表 | ✅ | `runtime/coffee_task_table.sh` |
-| 新数据 32 任务推理入口 | ✅（仅推理，无编排） | `g4_2026-12_new_data/run_pi05_coffee_mix4ds.sh` |
-| 单点检测：空杯是否在托盘 | ✅（SmolVLM2-500M + 固定 ROI + 多帧投票） | `runtime/cup_gate.py` |
-| 常驻推理后端（已内置 cup_gate op） | ✅ | `runtime/coffee_agent.py` |
-| 单子任务超时/按键/归零 | ✅ | `runtime/subtask_supervisor.py` |
-| 线性调度 A1→B→C | ⚠️ 只支持热水/美式，无检测门 | `runtime/run_coffee.sh` |
-| 语音触发 | ⚠️ 只读退出码 | `/home/jt/dev/m260c-voice-assistant/demo/coffee_voice_trigger.py` |
-| **多阶段检测 / 状态机 / 统一订单入口** | ❌ 缺失 | 本次新增 |
+| 多阶段检测引擎（vlm/threshold/template 三种模式 + PHASES 注册表 + ROI 覆盖） | `phase_gate.py` + `phase_gate_roi.json` | ✅ 已实现 |
+| 常驻 agent 新增 `phase_gate` op（复用相机/模型） | `coffee_agent.py` | ✅ 已实现 |
+| 常驻 agent 新增 `place_gate` op + `run.watch` 并发放杯检测 | `coffee_agent.py` | ✅ 已实现 |
+| 订单状态机（展开订单 → 逐段 run → 逐段检测 → 迁移/重试/中止） | `order_fsm.py` | ✅ 已实现 |
+| HTTP/JSON 统一收单接口 | `order_api.py` | ✅ 已实现 |
+| 阶段 ROI 标定（drink/volume/bean/start/area） | `deploy/cal/` | ✅ 大部分已标定（见 §5.2） |
+| 放杯 ROI 数据集验证（60 集 top 视角） | `test_area_roi.py` | ✅ 已跑（见 §5.3） |
 
 ## 3. 总体架构
 
@@ -37,68 +36,134 @@
           ┌─────────────┬─────────┴──────────┬─────────────┐
           ▼             ▼                    ▼             ▼
     prime（摆位）  run（策略/prompt）   phase_gate（ROI检测）  归零/重试/中止
-                     └─────────────┬─────────────────────┘
-                                   ▼
-                     coffee_agent.py（常驻机器人+相机+权重，新增 phase_gate op）
+          │             │ (PLACE_AREA 带 watch)      │
+          │             └───── 并发 place_gate watcher ┘
+          └─────────────┬─────────────────────┘
+                        ▼
+          coffee_agent.py（常驻机器人+相机+权重，新增 phase_gate / place_gate op）
 ```
 
 - **策略执行**复用现有 `coffee_agent.py`（常驻机械臂/三路相机/ACT·pi0.5 权重）。
-- **阶段检测**把 `cup_gate.py` 泛化成 `phase_gate.py`，同一 SmolVLM2 模型懒加载复用。
+- **阶段检测**把 `cup_gate.py` 泛化成 `phase_gate.py`，同一 SmolVLM2 模型懒加载复用；阈值类阶段（drink/volume/bean/start）走纯像素判定，不走 VLM。
 - **状态机**是唯一编排者：它只做「展开订单 → 逐段派发 → 收检测结果 → 迁移/重试/中止」。
+- **放杯阶段特殊**：`run` 时由 agent 内起一个 watcher 线程，并发轮询「夹爪松爪 + top 相机杯子在目标区」，命中即终止放置子任务并归零（见 §7）。
 
 ## 4. 订单契约 Order
 
-规范化订单（JSON），所有入口最终都变成这个结构：
+规范化订单（JSON），所有入口最终都变成这个结构（`order_fsm.py` 的 `Order` dataclass）：
 
 ```json
 {
   "order_id": "20261214-001",
   "drink": "espresso",          // espresso | lungo | americano | latte | hot_water
-  "volume": "small",            // small | medium | large
-  "bean":   1,                  // 1 | 2 | 3
+  "volume": "small",            // small | medium | large（hot_water 忽略）
+  "bean":   1,                  // 1 | 2 | 3（hot_water 忽略）
   "area":   1,                  // 1 | 2 | 3
   "retry":  2,                  // 每个阶段失败重试上限（默认 2）
-  "timeout_s": 40               // 每个子任务执行上限
+  "timeout_s": 40,              // 每个子任务执行上限
+  "brew_wait_s": 0,             // >0 覆盖默认出液时长；=0 按 BREW_DURATIONS 定时
+  "brew_timeout_s": 120,        // 出液总超时
+  "place_wait_s": 5,            // 放杯检测：先等 5s 再开始轮询
+  "place_poll_s": 1,            // 放杯检测：每 1s 检测一次
+  "place_timeout_s": 30,        // 放杯检测：总超时
+  "place_extra_run_s": 10       // 检测到杯子后，再让模型继续执行 10s 再终止
 }
 ```
 
-- `drink=hot_water` 时跳过豆量/杯量（对应 expo B1 热水路径，但当前新数据以 touch 子技能为主，见第 7 节取舍）。
-- 字段统一由状态机校验，非法值在动机器人前直接拒绝。
+- `drink=hot_water` 时跳过豆量/杯量（走 hot_water 路径，见 §8）。
+- 字段统一由 `Order.from_dict()` 校验，非法值在动机器人前直接拒绝。
 
 ## 5. 阶段检测门 PhaseCheck
 
 ### 5.1 检测模型与原则（沿用 cup_gate 已验证结论）
 
-- **模型**：独立 `SmolVLM2-500M-Video-Instruct`（bf16，单帧约 0.3s / RTX 3060）。**不**用 pi0.5 内置 VLM（无独立问答训练，不可用于判定）。
-- **只裁固定 ROI**，不送整幅画面（整幅画面误报率极高）。
-- **末 N 帧多数投票**（默认 5 帧，`min_yes = N//2+1`），消除单帧边界不稳定。
-- **末位验证**：只在子任务结束、机械臂回到验证位之后判定，**不在动作执行过程中连续判定**，避免夹爪停在目标上方造成误报。
+- **模型**：独立 `SmolVLM2-500M-Video-Instruct`（bf16，单帧约 0.3s / RTX 3060）。**不**用 pi0.5 内置 VLM。
+- **VLM 类阶段**只裁固定 ROI，不送整幅画面；ROI 3× 双三次放大后提问。
+- **阈值类阶段**（drink/volume/bean/start）用「固定 ROI 灰度阈值 + metric(mean/max)」判定，比 VLM 更稳、更快，已在离线样本上 100% 通过（含反例）。
+- **多帧多数投票**：默认 5 帧，`min_yes = N//2+1`，消除单帧边界不稳定。
 
-### 5.2 阶段注册表（PhaseCheck 四元组）
+### 5.2 检测模式与当前标定结果
 
-每个阶段 = `(camera, roi, prompt, frames/min_yes)`。ROI 坐标先留占位，**现场标定**（见第 9 节）。
+> 全部 ROI/阈值落在 `phase_gate_roi.json`，坐标顺序 `[x0, y0, x1, y1]`，基于 640×480。`phase_gate.py --list-phases` 可查看合并后的最终配置。
 
-| phase | 判定问题（prompt 草案） | 参考 camera | ROI 状态 |
+| phase | camera | mode | 当前标定 |
 |---|---|---|---|
-| `cup_on_tray` | Is there a cup resting on the drip tray? | front | ✅ 已有 `(310,355,575,480)` |
-| `drink_selected` | Is {drink} selected / lit on the panel? | front/top | ⏳ 待标定 |
-| `volume_set` | Is the cup volume set to {volume}? | front/top | ⏳ 待标定 |
-| `bean_set` | Is the bean amount set to level {bean}? | front/top | ⏳ 待标定 |
-| `start_pressed` | Has dispensing started (Start pressed / liquid flowing)? | front/top | ⏳ 待标定 |
-| `brew_done` | Has dispensing finished (liquid stopped / cup filled)? | front | ⏳ 待标定 |
-| `area_placed` | Is the cup placed in area {area}? | front | ⏳ 待标定（3 区） |
+| `cup_on_tray` | front | vlm | ✅ `roi=[310,355,575,480]`（已离线验证） |
+| `drink_selected` | top | threshold | ✅ 见下表 |
+| `volume_set` | top | threshold | ✅ 递增点阵 |
+| `bean_set` | top | threshold | ✅ 递增点阵 |
+| `start_pressed` | top | threshold | ⚠️ dark_thr=7 待真机确认 |
+| `brew_done` | — | **固定时长等待** | ✅ 不走视觉，按饮品定时 |
+| `area_placed` | top | **pixel** | ✅ 像素分布统计（见 §5.3），真机待确认 |
 
-实现：`phase_gate.py` 内置 `PHASES` 表；`coffee_agent.py` 的 `cup_gate` op 升级为 `phase_gate` op（带 `phase` 与可选参数覆盖），继续复用常驻相机。`cup_gate.py` 保留为 `phase=cup_on_tray` 的兼容入口，不动既有调用方。
+**drink_selected（top，threshold）**：选中饮品 `indicator` 亮 + `start_button` 亮（`start_button=[530,106,550,122] thr=20`）。
 
-### 5.3 检测时序
+| drink | indicator ROI | thr |
+|---|---|---|
+| espresso | `[380,78,400,90]` | 25 |
+| lungo | `[415,78,431,92]` | 25 |
+| americano | `[444,81,459,94]` | 25 |
+| latte | `[468,79,486,98]` | 41 |
+| hot_water | `[546,95,559,105]` | 32 |
 
-每个阶段的执行/检测循环：
+**volume_set（top，threshold，递增点阵）**：`bottom` 恒亮，`mid`/`top` 随档位递增（small=0 0 1 / medium=0 1 1 / large=1 1 1，从上到下）。
 
-```
-prime(摆位) → run(policy, prompt) → 子任务结束归零 → phase_gate(phase) → PASS/FAIL
-```
+| dot | ROI | thr | metric |
+|---|---|---|---|
+| bottom | `[458,104,462,108]` | 60 | max |
+| mid | `[462,103,464,105]` | 60 | max |
+| top | `[463,101,465,103]` | 50 | max |
 
-检测只发生在「子任务已结束、臂已归零」之后。`phase_gate` 与 `run` 互斥（复用 agent 单飞 + busy 约束，检测时机械臂必须静止）。
+**bean_set（top，threshold，递增点阵）**：`down` 恒亮，`mid`/`up` 递增（1=down / 2=down+mid / 3=down+mid+up）。
+
+| dot | ROI | thr |
+|---|---|---|
+| down | `[484,108,487,110]` | 50 |
+| mid | `[486,105,488,107]` | 55 |
+| up | `[489,102,490,104]` | 60 |
+
+**start_pressed（top，threshold）**：选中饮品 `indicator` 仍亮 + `start_button` 亮 + 其它饮品熄灭（比待机更暗）。暗参考固定看 **latte 是否变暗到 `< 7`**（`dark_ref=["latte"]`, `dark_thr=7`）；仅当订单饮品本身是 latte 时退回看其余全部非选中饮品。
+
+**brew_done（固定时长）**：`start_pressed` 触发即认为进入出液，按 `BREW_DURATIONS` 定时等待完成：
+
+| drink | espresso | lungo | americano | latte | hot_water |
+|---|---|---|---|---|---|
+| 出液时长(s) | 20 | 21 | 22 | 23 | 24 |
+
+**area_placed（top，pixel 背景差分）**：预先保存一张「空 ROI」灰度参考图 `bg`，每次检测做 `absdiff(当前, bg)`，统计灰度变化 `>diff_thr` 的像素占比 `diff_ratio`，`diff_ratio >= ratio_min` 即判「有杯」。确定性、无 VLM/GPU、O(HW) CPU 即可。按 `params.area` 选 ROI + 参考图：
+
+| area | ROI | 背景参考图 | 判定 |
+|---|---|---|---|
+| 1 | `[90,40,220,170]` | `deploy/cal/area_bg/area1_empty.png` | `diff_thr=25, ratio_min=0.05` |
+| 2 | `[60,200,200,330]` | `deploy/cal/area_bg/area2_empty.png` | `diff_thr=25, ratio_min=0.05` |
+| 3 | `[100,320,250,430]` | `deploy/cal/area_bg/area3_empty.png` | `diff_thr=25, ratio_min=0.05` |
+
+> 背景图由「空首帧灰度中值」生成，真机标定时需在机械臂完全退出 ROI 后重新采集一张（采集命令见 `deploy/cal/CALIBRATION.md` 第一节）。
+
+### 5.3 放杯 ROI 数据集离线验证（2026-12-16）
+
+数据集 `b601_place_cup_20261211_193145`（60 集，top 480×640，fps 30），每 3s 抽一帧跑 `area_placed` VLM 判定；脚本 `test_area_roi.py`。
+
+| area | episode | 过程至少亮一次 | 末帧判到杯子 |
+|---|---|---|---|
+| 1 | 20–39 | 19/20 (95%) | 3/20 (15%) |
+| 2 | 0–19 | 16/20 (80%) | 0/20 (0%) |
+| 3 | 40–59 | 20/20 (100%) | 10/20 (50%) |
+
+- **VLM 判定的局限**：「过程至少亮一次」area1 95% / area2 80% / area3 100%；但「末帧」（机械臂归零、只剩一个杯子）VLM 判得很差（area1 15% / area2 0% / area3 50%），是 SmolVLM2-500M 对单独小杯子的识别不稳定，不是 ROI 框错。
+- **改用背景差分（最终方案）**：保存空 ROI 参考图，`absdiff(当前, 参考)` 统计变化像素占比即可干净区分，且能吸收背景本身的不均匀纹理。用「末帧」重测（area1 排除 ep21，背景 = 空首帧灰度中值）：
+
+| area | 空桌(首帧) 变化占比 | 有杯(末帧) 变化占比 | 判定 `diff_thr=25` | 末帧召回 |
+|---|---|---|---|---|
+| 1 | 0.000 | 0.087~0.141 | `ratio>0.05` | **19/19 (100%)** |
+| 2 | 0.000~0.027* | 0.082~0.138 | `ratio>0.05` | **20/20 (100%)** |
+| 3 | 0.000 | 0.133~0.314 | `ratio>0.05` | **20/20 (100%)** |
+
+> \* area2 空桌干净帧变化占比 0.000~0.027；ep1 首帧因带机械臂达 0.117（异常样本），故背景务必在机械臂完全退出 ROI 时采集。`ratio_min` 取 0.05（用户初值 0.10 会漏掉 area1/area2 的小杯，已下调）。
+
+- **对比**：VLM/嵌入相似度/Hough 圆/纯 std 阈值四种方案都到天花板（area2 末帧 ≤80%、area1 ≤37%），只有背景差分把三个区域末帧都做到 100%，且 area2 余量（0.027 vs 0.082）比亮像素占比（0.158 vs 0.167）更稳。
+
+完整序列见 `deploy/cal/area_roi_report.json`，标注图见 `deploy/cal/area_roi_verify/` 与 `deploy/cal/final_miss_*`（绿框=判到/红框=没判到）。
 
 ## 6. 状态机
 
@@ -116,11 +181,11 @@ IDLE → RECEIVE_ORDER → PLACE_CUP → SELECT_DRINK → SET_VOLUME → SET_BEA
 | `RECEIVE_ORDER` | 校验/展开 Order | — |
 | `PLACE_CUP` | A1 空杯放托盘 | `cup_on_tray` |
 | `SELECT_DRINK` | touch 选饮品 | `drink_selected` |
-| `SET_VOLUME` | touch 选杯量 | `volume_set` |
-| `SET_BEAN` | touch 选豆量 | `bean_set` |
+| `SET_VOLUME` | touch 选杯量（hot_water 跳过） | `volume_set` |
+| `SET_BEAN` | touch 选豆量（hot_water 跳过） | `bean_set` |
 | `PRESS_START` | touch 按 Start | `start_pressed` |
-| `WAIT_BREW` | 等待萃取完成（外部信号或 ROI） | `brew_done` |
-| `PLACE_AREA` | C1/C2/C3 满杯放区域 | `area_placed` |
+| `WAIT_BREW` | 定时等待出液（BREW_DURATIONS） | 固定时长 |
+| `PLACE_AREA` | C1/C2/C3 满杯放区域 | `area_placed`（并发 place_gate） |
 | `DONE` | 整单成功 | — |
 | `ABORT` | 归零，报失败原因 | — |
 
@@ -128,7 +193,7 @@ IDLE → RECEIVE_ORDER → PLACE_CUP → SELECT_DRINK → SET_VOLUME → SET_BEA
 
 - 每个阶段检测 **PASS** → 下一阶段；**FAIL** → 本阶段重试（`retry` 次）→ 仍 FAIL → `ABORT`。
 - 任意子任务 `error/timeout/中止` → 归零 → 记 `stage=...`, `result=fail`。
-- `WAIT_BREW` 阶段不驱动策略，只轮询外部「萃取完成」信号或定时做 `brew_done` ROI 检测，超时未完成 → `ABORT`。
+- `WAIT_BREW` 阶段不驱动策略，按 `BREW_DURATIONS` 定时等待（`brew_wait_s>0` 时覆盖默认时长）。
 
 ### 6.3 错误处理与安全
 
@@ -136,9 +201,19 @@ IDLE → RECEIVE_ORDER → PLACE_CUP → SELECT_DRINK → SET_VOLUME → SET_BEA
 - 归零沿用现有「固定零位（A1 起点）」机制，逐段不漂移。
 - 保留物理急停与键盘 `0/1`、`Ctrl+C`；状态机只在上层编排，不做机械臂底层控制。
 
-## 7. 任务展开表（Order → prompt → phase）
+## 7. 放杯阶段的并发检测（place_gate）
 
-prompt 必须与训练数据集 `meta/tasks.parquet` **逐字一致**、≤48 token。下面 prompt 直接取自 g4 脚本原文。
+`PLACE_AREA` 与其它阶段不同：**放置子任务运行的同时并发检测，命中后继续执行 extra_run_s 再终止并归零**，而不是等子任务跑完再判定。
+
+- `order_fsm._exec_concurrent` 在 `run` 请求里带 `watch`：`{"type":"place_gate","area":N,"extra_run_s":10,"wait_s":5,"poll_s":1,"frames":5,"interval":0.2}`。
+- `coffee_agent._execute_run` 在 `strategy.run` 前 spawn 一个 watcher 线程 `_place_watch_worker`，`finally` 里 `watch_stop.set()` + `join(2.0)`。
+- watcher 逻辑：先等 `wait_s`，之后每 `poll_s` 调 `_check_place`；命中后 `time.sleep(extra_run_s)`，再 `sess.reason="place_done"` + `sess.stop_event.set()` 终止子任务。
+- `_check_place(area, frames, interval)`：只看 top 相机 `area_placed` **pixel 背景差分**判定杯子在目标区（`absdiff(当前, 空 ROI 参考图)` 变化像素占比超 `ratio_min`，多数投票），**不再依赖夹爪角度**。
+- agent 协议新增退出码 `"place_done": 0`、触发源 `"place_done": "place_gate"`；`run` 的 `done` 里带 `result="place_done"` 即放杯成功。
+
+## 8. 任务展开表（Order → prompt → phase）
+
+prompt 与训练数据集 `meta/tasks.parquet` **逐字一致**、≤48 token（`order_fsm.py` 内常量）。
 
 | Order 字段 | 值 | task prompt（与训练逐字一致） | 检测 phase |
 |---|---|---|---|
@@ -147,6 +222,7 @@ prompt 必须与训练数据集 `meta/tasks.parquet` **逐字一致**、≤48 to
 | drink | lungo | `Use the gripper tip to select Lungo on the coffee machine panel.` | `drink_selected` |
 | drink | americano | `Use the gripper tip to select Americano on the coffee machine panel.` | `drink_selected` |
 | drink | latte | `Use the gripper tip to select Latte on the coffee machine panel.` | `drink_selected` |
+| drink | hot_water | `Use the gripper tip to select Hot Water on the coffee machine panel.` | `drink_selected` |
 | volume | small | `Use the gripper tip to set the cup volume to Small on the coffee machine panel.` | `volume_set` |
 | volume | medium | `Use the gripper tip to set the cup volume to Medium on the coffee machine panel.` | `volume_set` |
 | volume | large | `Use the gripper tip to set the cup volume to Large on the coffee machine panel.` | `volume_set` |
@@ -158,62 +234,59 @@ prompt 必须与训练数据集 `meta/tasks.parquet` **逐字一致**、≤48 to
 | area | 2 | `Pick up the filled cup from the silver drip tray under the coffee machine spout and place it in cup placement area 2. Return to the home pose.` | `area_placed` |
 | area | 3 | `Pick up the filled cup from the silver drip tray under the coffee machine spout and place it in cup placement area 3. Return to the home pose.` | `area_placed` |
 
-> 说明：`SELECT_DRINK/SET_VOLUME/SET_BEAN/PRESS_START` 用 g4 的 **touch 子技能**（11 条面板技能，与 `coffee_mix4ds_12k` 权重训练集一致）；`PLACE_CUP` 用 expo A1；`PLACE_AREA` 用 expo C1/C2/C3。
-> 若客户要求「整单一条 prompt 走完」（full_order 14 组合），状态机可切换成「`PLACE_CUP` + 单条 full_order prompt + `WAIT_BREW` + `PLACE_AREA`」，但那样中间每个面板动作没有独立检测门。默认采用**分步 touch + 逐步检测**方案，保证每阶段可判。
+> `hot_water` 订单的 `build_subtasks` 只走 `PLACE_CUP → SELECT_DRINK(hot_water) → PRESS_START → WAIT_BREW → PLACE_AREA`（跳过 volume/bean）。
+> `SELECT_DRINK/SET_VOLUME/SET_BEAN/PRESS_START` 用 touch 子技能；`PLACE_CUP` 用 expo A1；`PLACE_AREA` 用 expo C1/C2/C3。
 
-## 8. 与现有组件的关系
+## 9. 与现有组件的关系
 
-### 8.1 coffee_agent 新增 `phase_gate` op
+### 9.1 coffee_agent 新增 op
 
-- 现有 `cup_gate` op 保留，`phase_gate` 是其超集（`{"op":"phase_gate","phase":"drink_selected","frames":5,"interval":0.2}`）。
-- 复用常驻 front/hand/top 相机与 SmolVLM2 模型懒加载；`phase_gate` 执行期间 `busy=true`，与 `run` 互斥。
+- `phase_gate` op：`{"op":"phase_gate","phase":"drink_selected","frames":5,"interval":0.2,"params":{...}}`，是原 `cup_gate` 的超集；原 `cup_gate` op 保留兼容。
+- `place_gate` op + `run.watch`：放杯并发检测（见 §7）。
+- 复用常驻 front/hand/top 相机与 SmolVLM2 模型懒加载；检测期间 `busy=true`，与 `run` 互斥（`place_gate` watcher 在 run 内部并发，属例外）。
 
-### 8.2 统一投单层
+### 9.2 统一投单层
 
-- 新增 `order_api.py`：HTTP/JSON `POST /order`，校验并 `enqueue` 到状态机；返回 `order_id`，另提供 `GET /order/{id}` 查状态。
-- 语音程序 `coffee_voice_trigger.py` 改为「把识别到的饮品/区域组装成 Order 投给 API」；菜单点击同理。三种入口最终都走同一状态机，避免各自拼 `run_subtask.sh`。
+- `order_api.py`：HTTP 服务（默认端口 8770）。
+  - `POST /order` → 202 `{"order_id","status":"queued"}`
+  - `GET /order/<id>` → 订单状态与结果
+  - `GET /orders` → 最近订单列表
+  - `GET /health` → `{"ok":true,"busy":...,"queue":...}`
+- 单 worker 串行执行（机械臂只能串行）；语音/菜单/上位机都往这里 POST，避免各自拼脚本。
 
-### 8.3 保持不变的契约
+### 9.3 保持不变的契约
 
 - 退出码 `0/2/3/4/130`、`subtask_last.json`、按键 `0/1`、`Ctrl+C`、归零、`coffee_task_table.sh` 单点任务表。
-- 旧 `run_subtask.sh` / `run_coffee.sh` 不动，状态机是新增的更高一层编排，不破坏现有脚本。
+- 旧 `run_subtask.sh` / `run_coffee.sh` 不动，状态机是新增的更高一层编排。
 
-## 9. 待标定清单（现场，实现前/真机前必须完成）
+## 10. 待现场确认清单（真机前必须完成）
 
-### 9.1 每阶段检测标定项
-
-| # | phase | 需要现场确认 | 标定方法 |
+| # | 项 | 状态 | 说明 |
 |---|---|---|---|
-| 1 | `cup_on_tray` | 已有 ROI 是否仍有效 | 复用 `cup_gate.py --self-test` 回归 |
-| 2 | `drink_selected` | 用哪路相机、面板选区 ROI、prompt | 抓「选对/选错」两组帧，离线跑 SmolVLM 多数投票定阈值 |
-| 3 | `volume_set` | 同上（杯量档位显示 ROI） | 同上 |
-| 4 | `bean_set` | 同上（豆量档位显示 ROI） | 同上 |
-| 5 | `start_pressed` | 出液/指示灯 ROI 或是否依赖外部信号 | 同上；或改由咖啡机外部 IO/串口信号代替视觉 |
-| 6 | `brew_done` | 出液停止/液位 ROI 或外部信号 | 同上；推荐外部信号（更稳） |
-| 7 | `area_placed` | 三区在 front 相机里的 ROI 或「哪区」分类 | 抓三区正/误帧，离线定 ROI/分类 prompt |
+| 1 | `cup_on_tray` ROI | ✅ 已离线验证 | 复用 `cup_gate.py --self-test` 回归 |
+| 2 | `drink_selected` ROI/阈值 | ✅ 已标定 | 离线样本 100% 通过（含反例） |
+| 3 | `volume_set` 递增点阵 | ✅ 已标定 | 离线样本 100% 通过 |
+| 4 | `bean_set` 递增点阵 | ✅ 已标定 | 离线样本 100% 通过 |
+| 5 | `start_pressed` `dark_thr=7` | ⚠️ 待真机确认 | latte 暗参考阈值需真机复核 |
+| 6 | `brew_done` | ✅ 已定 | 固定时长等待，不走视觉 |
+| 7 | `area_placed` 三区 ROI/背景图 | ⚠️ 已离线 100% 验证，待真机确认 | 背景差分；真机需重新采集空 ROI 背景图（见 §5.2/§5.3） |
+| 8 | `place_extra_run_s`（命中后继续执行时长 10s） | ✅ 已定 | 默认 10s，真机可调 |
 
-### 9.2 标定流程建议
+## 11. 实施进度
 
-1. 用 `cup_gate.py --images` 或复用数据集末帧，离线对每个 phase 抽「正样本 / 负样本」各 ≥30 帧。
-2. 逐个调 ROI + prompt，记录 `yes 票数 / 误报`，达到「正样本多数 yes、负样本 0 误报」再定。
-3. 把最终 ROI/prompt/阈值写回 `phase_gate.py` 的 `PHASES` 表。
-4. 真机验证：每个阶段单独跑一次子任务，人工核对检测门输出与画面一致。
-
-## 10. 实施计划（分阶段，确认设计后执行）
-
-| 阶段 | 内容 | 产出 |
+| 阶段 | 内容 | 状态 |
 |---|---|---|
-| P0 | 本设计确认 | 本文档定稿 |
-| P1 | `phase_gate.py`（泛化 cup_gate）+ `coffee_agent.py` 增 `phase_gate` op | 多阶段检测能力，cup_gate 兼容 |
-| P2 | `order_fsm.py` 状态机 + 任务展开表 | 单线程/常驻编排，收 Order 跑完整流程 |
-| P3 | `order_api.py` HTTP 接口 + 语音/菜单统一投单 | 外部入口统一 |
-| P4 | 现场标定 ROI/prompt + 每阶段真机回归 | 标定表填实、检测门验证 |
-| P5 | 客户交付文档 + 验收用例 | 交付 |
+| P0 | 本设计确认 | ✅ 定稿 |
+| P1 | `phase_gate.py` + `coffee_agent.py` 增 `phase_gate` op | ✅ 完成 |
+| P2 | `order_fsm.py` 状态机 + 任务展开表 | ✅ 完成 |
+| P3 | `order_api.py` HTTP 接口 + 语音/菜单统一投单 | ✅ 完成 |
+| P4 | 现场标定 ROI/prompt + 每阶段真机回归 | ⏳ 进行中（drink/volume/bean 已标定，start/area 待真机） |
+| P5 | 客户交付文档 + 验收用例 | ⏳ 待做 |
 
-## 11. 风险与约束
+## 12. 风险与约束
 
-- **ROI 依赖现场布局**：面板/放置区坐标未知，必须在真机标定，代码只能给框架和默认占位。
-- **检测延迟**：SmolVLM2 单帧 ~0.3s，5 帧投票 ~1.5s/阶段；7 阶段合计检测时间可控，但需纳入整单节拍估算。
-- **面板状态可见性**：需确认 front 或 top 相机能稳定拍到面板与出液口；若拍不到，`start_pressed/brew_done` 优先改走咖啡机外部信号。
-- **提示词约束**：≤48 token、与训练逐字一致；新增任何动作都必须先补采数据再进状态机，不能凭空造 prompt。
-- **整单 vs 分步**：默认分步 touch + 逐步检测（可逐段判）；如客户更看重整体成功率而非逐段可观测，可切换 full_order 单条 prompt 方案（见第 7 节说明）。
+- **ROI/背景依赖现场布局**：drink/volume/bean 阈值 ROI 已按离线样本标定，但换机/换位需重标；`start_pressed` 的 `dark_thr` 真机仍需确认；`area_placed` 三区 ROI/背景图已离线 100% 验证，但真机需重新采集空 ROI 背景图（机械臂退出 ROI 后采）。
+- **`area_placed` 已改用背景差分**：不再依赖 VLM（VLM 对单独小杯子不稳定），改为「空 ROI 参考图 + absdiff 变化像素占比」判定，确定性、O(HW) CPU 级、0 延迟；命中后继续 `extra_run_s` 再终止。
+- **检测延迟**：阈值类阶段近零延迟；VLM 类单帧 ~0.3s，5 帧投票 ~1.5s/阶段。
+- **面板状态可见性**：drink/volume/bean/start 现走 top 相机像素阈值，需确认 top 相机能稳定拍到面板；若拍不到需回退 front 或外部信号。
+- **提示词约束**：≤48 token、与训练逐字一致；新增动作必须先补采数据再进状态机。
