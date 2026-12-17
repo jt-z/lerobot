@@ -12,13 +12,15 @@
 
 阶段表（PHASES）：
 
-* cup_on_tray     —— 空杯是否已放到托盘（ROI 已离线验证）
-* drink_selected  —— 面板上是否选对了饮品（ROI 待现场标定）
-* volume_set      —— 杯量档位是否正确（ROI 待现场标定）
-* bean_set        —— 豆量档位是否正确（ROI 待现场标定）
-* start_pressed   —— Start 是否已触发/是否开始出液（ROI 待现场标定）
-* brew_done       —— 萃取是否完成（ROI 待现场标定，或用外部信号代替）
-* area_placed     —— 满杯是否落到区域 1/2/3（ROI 待现场标定）
+* cup_on_tray     —— 空杯是否已放到托盘（front，vlm，ROI 已离线验证）
+* drink_selected  —— 面板上是否选对了饮品（top，threshold，已标定）
+* volume_set      —— 杯量档位是否正确（top，threshold，已标定）
+* bean_set        —— 豆量档位是否正确（top，threshold，已标定）
+* start_pressed   —— Start 是否已触发（top，threshold，latte 熄灭，dark_thr 待真机确认）
+* brew_done       —— 萃取是否完成（固定时长等待，不走视觉）
+* area_placed     —— 满杯是否落到区域 1/2/3（top，pixel 背景差分，背景图待真机重采）
+
+PHASES 里的默认值仅作 fallback 占位；实际 ROI/阈值/模式以同目录 phase_gate_roi.json 为准。
 
 ROI/prompt/阈值可用同目录 phase_gate_roi.json 覆盖；未覆盖的用 PHASES 默认值。
 
@@ -87,9 +89,9 @@ PHASES: dict[str, dict[str, Any]] = {
     },
     "brew_done": {
         "camera": "front",
-        "roi": None,                    # ⏳ 待标定：出液停止 / 液位到位
-        "prompt": "Has dispensing finished (liquid stopped or cup filled)? Answer yes or no.",
-        "calibrated": False,
+        "roi": None,                    # 非视觉阶段：固定时长等待（order_fsm.BREW_DURATIONS），不走 phase_gate
+        "prompt": None,
+        "calibrated": True,
     },
     "area_placed": {
         "camera": "front",
@@ -187,6 +189,7 @@ class PhaseGate:
         self.phases = load_phases()
         self._proc = None
         self._model = None
+        self._bg_cache: dict[str, Any] = {}
 
     @property
     def loaded(self) -> bool:
@@ -240,8 +243,16 @@ class PhaseGate:
             return self._evaluate_template(frames, phase, spec, min_yes, params or {})
         if spec.get("mode") == "threshold":
             return self._evaluate_threshold(frames, phase, spec, min_yes, params or {})
+        if spec.get("mode") == "pixel":
+            return self._evaluate_pixel(frames, phase, spec, min_yes, params or {})
         prompt = prompt_override or str(spec.get("prompt", "")).format_map(_SafeDict(params or {}))
         roi = spec.get("roi")
+        areas = spec.get("areas")
+        if areas:
+            key = str((params or {}).get("area", "")).strip()
+            if key not in areas:
+                raise ValueError(f"阶段未标定区域 {key!r}（可用：{', '.join(sorted(areas))}）")
+            roi = areas[key].get("roi", roi)
         self._load()
         n = len(frames)
         need = min_yes if min_yes is not None else int(spec.get("min_yes", n // 2 + 1))
@@ -357,22 +368,42 @@ class PhaseGate:
             raise ValueError(f"阶段未标定饮品 {drink!r}（可用：{', '.join(sorted(drinks))}）")
         d = drinks[drink]
         sb = spec.get("start_button") or {}
-        rois = {f"{drink}_indicator": d.get("indicator"), "start_button": sb.get("roi")}
-        thrs = {f"{drink}_indicator": d.get("thr", 25), "start_button": sb.get("thr", 15)}
+        dark_thr = spec.get("dark_thr", 8)
+        # 需判「灭」的参考饮品：dark_ref 显式指定（默认看 latte）；
+        # 若选中饮品本身占用了参考（如制作 latte），则退回判其余全部饮品
+        dark_ref = spec.get("dark_ref")
+        if dark_ref:
+            refs = [r for r in dark_ref if r != drink]
+            if not refs:
+                refs = [k for k in drinks if k != drink]
+        elif spec.get("exclusive"):
+            refs = [k for k in drinks if k != drink]
+        else:
+            refs = []
+        # 判定条件：(名称, ROI, 阈值, 类型)；类型 on=mean>=thr（必须亮），dark=mean<=thr（必须灭）
+        conds = [(f"{drink}_indicator", d.get("indicator"), d.get("thr", 25), "on"),
+                 ("start_button", sb.get("roi"), sb.get("thr", 15), "on")]
+        for k in refs:
+            conds.append((f"{k}_indicator", drinks[k].get("indicator"), dark_thr, "dark"))
         n = len(frames)
         need = min_yes if min_yes is not None else int(spec.get("min_yes", n // 2 + 1))
         votes, detail = [], []
         for f in frames:
             g = _gray(f)
             per = {}
-            for name, roi in rois.items():
+            ok_frame = True
+            for name, roi, thr, kind in conds:
                 if not roi:
                     raise ValueError(f"饮品 {drink} 的 {name} ROI 未标定")
                 x0, y0, x1, y1 = roi
                 mean = float(g[y0:y1, x0:x1].mean())
-                lit = mean >= thrs[name]
-                per[name] = {"mean": round(mean, 1), "thr": thrs[name], "lit": bool(lit)}
-            ok_frame = all(v["lit"] for v in per.values())
+                if kind == "dark":
+                    ok = mean <= thr
+                    per[name] = {"mean": round(mean, 1), "dark_thr": thr, "dark": bool(ok)}
+                else:
+                    ok = mean >= thr
+                    per[name] = {"mean": round(mean, 1), "thr": thr, "lit": bool(ok)}
+                ok_frame = ok_frame and ok
             votes.append(1 if ok_frame else 0)
             detail.append(per)
         yes = sum(votes)
@@ -386,7 +417,7 @@ class PhaseGate:
             "latency_ms": 0.0,
             "model": "threshold",
             "phase": phase,
-            "roi": {k: list(v) for k, v in rois.items()},
+            "roi": {name: list(roi) for name, roi, _, _ in conds},
             "prompt": None,
             "detail": detail,
         }
@@ -424,10 +455,12 @@ class PhaseGate:
                     raise ValueError(f"dot {name} 的 ROI 未标定")
                 x0, y0, x1, y1 = roi
                 thr = cfg.get("thr", 25)
-                mean = float(g[y0:y1, x0:x1].mean())
-                lit = mean >= thr
+                metric = cfg.get("metric", "mean")
+                patch = g[y0:y1, x0:x1]
+                val = float(patch.max()) if metric == "max" else float(patch.mean())
+                lit = val >= thr
                 per[name] = {
-                    "mean": round(mean, 1),
+                    metric: round(val, 1),
                     "thr": thr,
                     "lit": bool(lit),
                     "expect": bool(expect.get(name)),
@@ -450,6 +483,109 @@ class PhaseGate:
             "prompt": None,
             "detail": detail,
             "target": target,
+        }
+
+    def _bg_diff_ratio(self, patch, cfg) -> float | None:
+        """背景差分：返回 absdiff(gray, bg) 中 > diff_thr 的像素占比；未配置 bg 返回 None。"""
+        import numpy as np
+
+        bg_path = cfg.get("bg")
+        if not bg_path:
+            return None
+        bg = self._bg_cache.get(bg_path)
+        if bg is None:
+            import cv2
+
+            p = Path(bg_path)
+            if not p.is_absolute():
+                p = Path(__file__).resolve().parent / p
+            bg = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+            if bg is None:
+                raise ValueError(f"背景参考图读取失败：{p}")
+            self._bg_cache[bg_path] = bg
+        if bg.shape != patch.shape:
+            raise ValueError(f"背景图尺寸 {bg.shape} 与 ROI 尺寸 {patch.shape} 不一致")
+        diff = np.abs(patch.astype(np.float32) - bg.astype(np.float32))
+        return float((diff > float(cfg.get("diff_thr", 25))).mean())
+
+    def _evaluate_pixel(self, frames, phase, spec, min_yes, params):
+        """像素分布统计模式：裁 ROI 后统计灰度 std / 亮暗像素占比，任一命中阈值即判「有杯」。
+
+        spec 形如::
+
+            {
+              "mode": "pixel",
+              "params_key": "area",
+              "areas": {
+                "1": {"roi": [x0,y0,x1,y1], "bg": "area1_empty.png",
+                      "diff_thr": 25, "ratio_min": 0.05},
+                "2": {"roi": [...], "std_min": 8.5, "bright_min": 0.16},
+              },
+            }
+
+        帧通过 = 已配置的任一条件满足：
+
+        * 背景差分：``bg`` 为空 ROI 灰度参考图路径，``diff_ratio >= ratio_min``
+          （diff_ratio = absdiff(gray, bg) 中 > ``diff_thr`` 的像素占比）；
+        * 像素统计：``std>=std_min`` / ``std<=std_max`` / ``bright_frac>=bright_min`` /
+          ``dark_frac>=dark_min``。
+
+        适合「纯色背景 vs 有物体」的强区分场景（放杯区域判定）。
+        """
+        key = str(spec.get("params_key", "area"))
+        area = str((params or {}).get(key, "")).strip()
+        areas = spec.get("areas") or {}
+        if area not in areas:
+            raise ValueError(f"阶段未标定区域 {area!r}（可用：{', '.join(sorted(areas))}）")
+        cfg = areas[area]
+        roi = cfg.get("roi")
+        if not roi:
+            raise ValueError(f"区域 {area} 的 ROI 未标定")
+        n = len(frames)
+        need = min_yes if min_yes is not None else int(spec.get("min_yes", n // 2 + 1))
+        votes, detail = [], []
+        for f in frames:
+            g = _gray(f)
+            x0, y0, x1, y1 = roi
+            patch = g[y0:y1, x0:x1]
+            std = float(patch.std())
+            mean = float(patch.mean())
+            bright_frac = float((patch > cfg.get("bright_thr", 180)).mean())
+            dark_frac = float((patch < cfg.get("dark_thr", 80)).mean())
+            diff_ratio = self._bg_diff_ratio(patch, cfg)
+            hit = False
+            if cfg.get("ratio_min") is not None and diff_ratio is not None:
+                hit = hit or diff_ratio >= float(cfg["ratio_min"])
+            if cfg.get("std_min") is not None:
+                hit = hit or std >= float(cfg["std_min"])
+            if cfg.get("std_max") is not None:
+                hit = hit or std <= float(cfg["std_max"])
+            if cfg.get("bright_min") is not None:
+                hit = hit or bright_frac >= float(cfg["bright_min"])
+            if cfg.get("dark_min") is not None:
+                hit = hit or dark_frac >= float(cfg["dark_min"])
+            votes.append(1 if hit else 0)
+            detail.append({
+                "mean": round(mean, 1), "std": round(std, 2),
+                "bright_frac": round(bright_frac, 4), "dark_frac": round(dark_frac, 4),
+                "diff_ratio": round(diff_ratio, 4) if diff_ratio is not None else None,
+                "hit": bool(hit),
+            })
+        yes = sum(votes)
+        return {
+            "ok": yes >= need,
+            "yes": yes,
+            "n": n,
+            "need": need,
+            "votes": votes,
+            "answers": ["pos" if v else "neg" for v in votes],
+            "latency_ms": 0.0,
+            "model": "pixel",
+            "phase": phase,
+            "roi": list(roi),
+            "prompt": None,
+            "detail": detail,
+            "area": area,
         }
 
 

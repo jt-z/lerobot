@@ -24,14 +24,14 @@
     "mode": "threshold",
     "params_key": "volume",
     "dots": {
-      "dot1": {"roi": [466, 104, 475, 108], "thr": 55},
-      "dot2": {"roi": [460, 102, 463, 104], "thr": 25},
-      "dot3": {"roi": [462, 99, 464, 101], "thr": 30}
+      "bottom": {"roi": [458, 104, 462, 108], "thr": 60, "metric": "max"},
+      "mid": {"roi": [462, 103, 464, 105], "thr": 60, "metric": "max"},
+      "top": {"roi": [463, 101, 465, 103], "thr": 50, "metric": "max"}
     },
     "targets": {
-      "small": {"dot1": true, "dot2": false, "dot3": false},
-      "medium": {"dot1": true, "dot2": true, "dot3": false},
-      "large": {"dot1": true, "dot2": true, "dot3": true}
+      "small": {"bottom": true, "mid": false, "top": false},
+      "medium": {"bottom": true, "mid": true, "top": false},
+      "large": {"bottom": true, "mid": true, "top": true}
     }
   },
   "bean_set": {
@@ -51,18 +51,30 @@
     }
   },
   "start_pressed": {
-    "camera": "front",
-    "roi": null,
-    "prompt": "Has dispensing started (Start pressed or liquid flowing)? Answer yes or no."
-  },
-  "brew_done": {
-    "camera": "front",
-    "roi": null,
-    "prompt": "Has dispensing finished (liquid stopped or cup filled)? Answer yes or no."
+    "camera": "top",
+    "calibrated": false,
+    "mode": "threshold",
+    "params_key": "drink",
+    "dark_ref": ["latte"],
+    "dark_thr": 7,
+    "start_button": {"roi": [530, 106, 550, 122], "thr": 20},
+    "drinks": {
+      "espresso": {"indicator": [380, 78, 400, 90], "thr": 25},
+      "lungo": {"indicator": [415, 78, 431, 92], "thr": 25},
+      "americano": {"indicator": [444, 81, 459, 94], "thr": 25},
+      "latte": {"indicator": [468, 79, 486, 98], "thr": 41},
+      "hot_water": {"indicator": [546, 95, 559, 105], "thr": 32}
+    }
   },
   "area_placed": {
-    "camera": "front",
-    "roi": null,
-    "prompt": "Is the cup placed in cup placement area {area}? Answer yes or no."
+    "camera": "top",
+    "calibrated": false,
+    "mode": "pixel",
+    "params_key": "area",
+    "areas": {
+      "1": {"roi": [90, 40, 220, 170], "bg": "../../../deploy/cal/area_bg/area1_empty.png", "diff_thr": 25, "ratio_min": 0.05},
+      "2": {"roi": [60, 200, 200, 330], "bg": "../../../deploy/cal/area_bg/area2_empty.png", "diff_thr": 25, "ratio_min": 0.05},
+      "3": {"roi": [100, 320, 250, 430], "bg": "../../../deploy/cal/area_bg/area3_empty.png", "diff_thr": 25, "ratio_min": 0.05}
+    }
   }
 }
