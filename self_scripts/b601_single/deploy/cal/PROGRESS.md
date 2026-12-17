@@ -1,7 +1,10 @@
 # B601 咖啡机 ROI 标定进度
 
 > 本文件记录 B601 咖啡机各视觉判定阶段的 ROI 标定进度，供跨对话续接。
-> 最后更新：2026-12-15
+> 最后更新：2026-12-17（start_pressed / brew_done / area_placed 已完成；area_placed 定为背景差分）
+>
+> 专题文档见本目录：`README.md`（索引）、`AREA_PLACED.md`、`PLACEMENT_WATCHER.md`、
+> `START_PRESSED_AND_BREW.md`、`CALIBRATION.md`。设计总文档：`runtime/PHASE_FSM_DESIGN.md`。
 
 ## 一、目标与方案
 
@@ -148,23 +151,45 @@ PY
 - `validate()` 改为 `if self.drink not in DRINKS`
 - `build_stages()` 热水分支拆成两步：`SELECT_DRINK(drink_selected)` + `PRESS_START(start_pressed)`（热水无 SET_VOLUME/SET_BEAN）
 
+### 6. start_pressed ✅（top，threshold 模式，exclusive 暗参考）
+判定逻辑：按下 Start 后**除当前饮品外其它图标熄灭**，只看 `latte` 图标是否变暗（除非在制作 latte，则退回看其余全部）。
+
+- `dark_ref: ["latte"]`、`dark_thr: 7`（latte 亮度 < 7 视为「已变暗/熄灭」）。
+- 真机 start_pressed 状态下 latte 暗到 ~5-7；待机时 latte 明显更亮，用 7 作阈值两侧 margin 足够。
+- 与 drink_selected 的 indicator ROI 复用同一批坐标。
+- 详情见 `START_PRESSED_AND_BREW.md`。
+
+### 7. brew_done ✅（定时等待，非视觉）
+- 按下 Start 即认为已进入出液，按饮品固定时长等待即视为出液完成：
+  espresso 20s / lungo 21s / americano 22s / latte 23s / hot_water 24s。
+- `order_fsm.py` 的 `BREW_DURATIONS` 常量；`brew_wait_s>0` 可覆盖。
+
+### 8. area_placed ✅（top，pixel 背景差分）
+判定逻辑：预先保存一张「空 ROI」灰度参考图，检测时 `absdiff(当前, 参考)` 统计灰度变化 `>diff_thr` 的像素占比，`>=ratio_min` 即判「有杯」。
+
+| area | ROI | 背景图 | 判定 |
+|---|---|---|---|
+| 1 | `[90,40,220,170]` | `area_bg/area1_empty.png` | `diff_thr=25, ratio_min=0.05` |
+| 2 | `[60,200,200,330]` | `area_bg/area2_empty.png` | `diff_thr=25, ratio_min=0.05` |
+| 3 | `[100,320,250,430]` | `area_bg/area3_empty.png` | `diff_thr=25, ratio_min=0.05` |
+
+- 数据集 60 集（ep0-59，排除异常 ep21）离线验证：**三个区域末帧 100% 召回、非目标区 0 误报**。
+- 探索历程（VLM → SigLIP 嵌入 → Hough 圆 → 像素 std → 背景差分）与数据见 `AREA_PLACED.md`。
+- 背景图由「空首帧灰度中值」生成，真机需在机械臂退出 ROI 后重采一张（见 `CALIBRATION.md`）。
+
 ## 四、进行中阶段
 
 （暂无）
 
 ## 五、待标定阶段（未开始）
 
+（暂无 —— 全 8 阶段已完成离线标定；剩真机复标/确认）
+
 | 阶段 | 相机 | 内容 | 备注 |
 |---|---|---|---|
-| start_pressed | top | 其他菜单图标熄灭、仅当前饮品常亮 | 方案已定，样本未抓（见下） |
-| brew_done | front | 出液停止/液位 | |
-| area_placed | ? | 工作区三区 | |
-
-### start_pressed 已定方案（待抓样本）
-- 相机：**top**（俯视面板）。
-- 信号（用户确认）：按下 Start 后，**除当前饮品外的其它菜单图标全部熄灭，只有当前饮品常亮**。
-- 判定思路：`当前饮品 indicator 亮 且 其它饮品 indicator 灭`，可直接复用 `drink_selected` 里 5 个已知 indicator ROI + 各自 thr 做亮灭比对。
-- 待办：抓「就绪未开始(负) / 出液中(正)」两态 top 图 → diff 确认熄灭区域 → 写 `phase_gate_roi.json`（targets）→ 更新本文件。
+| start_pressed | top | latte 熄灭判开始 | ✅ 已定 dark_thr=7，真机确认 |
+| brew_done | — | 固定时长 | ✅ 已定 20~24s |
+| area_placed | top | 三区放杯 | ✅ 已定背景差分，真机重采背景图 |
 
 ## 六、采集结果清单（`$CAL/` 现有样本）
 
@@ -173,9 +198,9 @@ PY
 | drink_selected | espresso/pos.jpg、lungo/000.jpg、americano/000.jpg、latte/000.jpg、hot_water/000.jpg | espresso/neg.jpg、lungo/neg.jpg、americano/neg.jpg、latte/neg.jpg、neg/000.jpg(熄屏) | ✅ 35 case 全对 |
 | volume_set | top_small.jpg、top_medium.jpg、top_large.jpg | 三档互为负样本 | ✅ 9 case 全对 |
 | bean_set | top_bean1.jpg、top_bean2.jpg、top_bean3.jpg | 三档互为负样本 | ✅ 9 case 全对 |
-| start_pressed | — | — | ⏳ 未抓 |
-| brew_done | — | — | ⏳ 未抓 |
-| area_placed | — | — | ⏳ 未抓 |
+| start_pressed | latte 熄灭判定（复用 drink_selected ROI） | — | ✅ 已定 dark_thr=7，真机确认 |
+| brew_done | —（固定时长） | — | ✅ espresso20/lungo21/americano22/latte23/hot_water24 |
+| area_placed | `area_bg/area{1,2,3}_empty.png` + 数据集 60 集末帧 | 三区互为负 | ✅ 背景差分 100% |
 
 说明：
 - volume_set 的 `pos/000.jpg`、`medium/000.jpg`、`large/000.jpg` 已作废（见踩坑 7），以 `top_small/medium/large.jpg` 为准。
@@ -200,3 +225,8 @@ PY
 9. **bean_set 是三个竖排指示灯（累计亮灯），不是数字**：豆量档位是三个竖排灯，001=S / 011=M / 111=L（累加），与 volume_set 同构。早期误判成"1/2/3 数字笔画"（dot1/dot2/dot3），且 top_bean1 曾被误重拍成 M 档，导致三档 diff 分析全错，重拍正确 S 档后才定位出 down/mid/up 三灯。
 10. **SmolVLM 对 S/M/L 小灯完全不可用（hand 随动视角实测）**：hand 相机（随机械臂动）动态定位面板可行——阈值 `<30` 找黑色面板暗矩形，三档抓图 bbox 均稳定为 `(120,51,445,186)`；但把面板 ROI（3x 放大 975×405）送 SmolVLM 判 S/M/L 彻底失败：yes/no 问法全答 yes（yes 偏置），三选一 "Which level?" 三张图全答 `small`，"How many lit?" 全答 `three`——模型根本没在看灯，是固定偏置乱答。结论：S/M/L 三个 3px 小灯的像素级差异，VLM 无法分辨（与 top 相机 VLM 召回 3% 一致）。S/M/L、bean 档位必须用阈值方案，不可用 VLM。
 11. **SmolVLM 输出坐标同样不可行（不要试）**：让 SmolVLM 输出杯量/豆量 ROI 坐标不可靠——SmolVLM2-500M 视觉编码 SigLIP patch=14、输入缩到 ~384px，640×480 里的 3px 小灯缩到 ~1.8px 连一个 patch 都填不满，模型物理上"看不见"，输出坐标只会乱编/抖动（与踩坑 10 同根因）。面板级动态定位用阈值 <30 找黑色面板暗矩形即可（hand 三档 bbox 稳定 (120,51,445,186)），不需要 VLM。
+12. **area_placed 用 VLM 判「单独小杯子」不可靠**：top 相机下 SmolVLM 对「末帧只剩一个杯子」召回很差（area1 15% / area2 0% / area3 50%），是 VLM 对单独小杯子的识别不稳定，不是 ROI 框错。改 prompt（white paper cup / circular object）、多帧投票（2/3/5 帧）都只能到 area2 80%、area1 37% 的天花板。
+13. **area_placed 用特征相似度/Hough 圆都分不开**：SigLIP 全局特征对「小杯子 vs 空桌面」余弦相似度都在 0.98 附近无区分；Hough 圆在 area2 正样本只找到 2/16（白杯在浅色桌面边缘梯度太弱）。根因是 ROI 里杯子占比小、低纹理。
+14. **area_placed 最终用背景差分才达标**：纯色空桌面 vs 有杯子像素分布差异大，`absdiff(当前, 空参考)` 统计变化像素占比即可干净区分，三区域末帧 100%。注意两个参数：`diff_thr=25`（灰度变化阈值）、`ratio_min=0.05`（变化像素占比，用户初值 0.10 会漏小杯，已下调）。
+15. **背景参考图必须「机械臂退出 ROI 后」采集**：area2 的 ep1 首帧带机械臂，变化占比达 0.117（正常空桌仅 0.000~0.027），会误报；故背景图务必在臂完全退出 ROI 时抓。真机重新采集背景图的灰度转换必须与运行时一致（BGR/RGB 通道顺序）。
+16. **ep21 是异常数据**：area1 唯一全程没判到杯子的集（11 帧全 N），时长正常（32.6s），疑似失败/中断演示，离线验证已排除。
