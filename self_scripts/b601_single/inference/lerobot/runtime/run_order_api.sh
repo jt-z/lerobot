@@ -24,7 +24,7 @@ fi
 
 export B601_ORDER_API_PORT="${PORT:-8770}"
 export B601_AGENT_SOCKET="${B601_AGENT_SOCKET:-$HOME/dev/lerobot/self_scripts/_logs/coffee_agent.sock}"
-export B601_ORDER_MODEL="${B601_ORDER_MODEL:-$HOME/pi05_bf16/coffee_mix4ds_12k}"
+export B601_ORDER_MODEL="${B601_ORDER_MODEL:-$HOME/pi05_bf16/coffee_mix5ds_12k}"
 
 ARGS=(--port "$B601_ORDER_API_PORT" --socket "$B601_AGENT_SOCKET" --ckpt "$B601_ORDER_MODEL")
 [ "${DRY_RUN:-0}" = "1" ] && ARGS+=(--dry-run)
