@@ -72,6 +72,16 @@ LITE_TRACE="${LITE_TRACE:-1}"
 LITE_VISION_BF16="${LITE_VISION_BF16:-1}"
 LITE_WRAPPER="${LITE_WRAPPER:-$REPO_ROOT/lx/tools/pi05_lite.py}"  # 可覆盖为进程内摆位入口
 
+# 注意力热图（可选，默认关）：PI05_ATTN_VIZ=1 打开，详见 self_scripts/tools/pi05_attn_viz.py
+export PI05_ATTN_VIZ="${PI05_ATTN_VIZ:-0}"
+export PI05_ATTN_EVERY_N="${PI05_ATTN_EVERY_N:-1}"
+export PI05_ATTN_LAYER="${PI05_ATTN_LAYER:--1}"
+export PI05_ATTN_STEP="${PI05_ATTN_STEP:--1}"
+export PI05_ATTN_TOPK="${PI05_ATTN_TOPK:-30}"
+export PI05_ATTN_ALPHA="${PI05_ATTN_ALPHA:-0.55}"
+export PI05_ATTN_MP4="${PI05_ATTN_MP4:-1}"
+if [ -n "${PI05_ATTN_MP4_DIR:-}" ]; then export PI05_ATTN_MP4_DIR; fi
+
 # ==================== 任务文本（与训练集 meta/tasks.parquet 逐字一致） ====================
 # 数据集当前 task_index（250 集版）：0=C2, 1=A1, 2=B1, 3=C1, 4=B2, 5=C3。
 # ⚠️ task_index 顺序会随数据集重建变化；本脚本的 TASK_INDEX 只是下面 TASKS 的下标，
@@ -215,6 +225,7 @@ if [ -f "$POSES" ]; then
   echo "起点姿态：${_row:-（位姿表里没有该任务）}"
 fi
 echo "摆位方式：$( [ "$PRIME" = "1" ] && echo "自动 ramp（connect 之后，PRIME_STEPS=$PRIME_STEPS）" || echo "跳过（PRIME=0，自己手摆）" )" 
+echo "注意力热图：$( [ "$PI05_ATTN_VIZ" = "1" ] && echo "开启（层=$PI05_ATTN_LAYER 步=$PI05_ATTN_STEP 每${PI05_ATTN_EVERY_N}个chunk / topK=$PI05_ATTN_TOPK）→ Rerun + MP4" || echo "关闭（PI05_ATTN_VIZ=1 打开）" )"
 echo "=========================================="
 echo ""
 
@@ -225,18 +236,23 @@ if [ "${PRIME_DRY:-0}" = "1" ]; then
   echo "（PRIME_DRY=1：只打印计划，不连接机器人、不启动推理）"
   exit 0
 fi
-if [ "$PRIME" = "1" ]; then
+if [ "$PRIME" = "1" ] || [ "$PI05_ATTN_VIZ" = "1" ]; then
   [ -f "$PRIME_ENTRY" ] || { echo "❌ 找不到 $PRIME_ENTRY"; exit 1; }
-  [ -f "$POSES" ] || { echo "❌ 找不到位姿表 $POSES"; exit 1; }
   if [ "$LITE_LOAD" != "1" ]; then
-    echo "❌ PRIME=1 依赖 ENTRY_WRAPPER（prime_entry.py），需要 LITE_LOAD=1；"
-    echo "   显存够想用原生加载就设 PRIME=0 自己手摆。"
+    echo "❌ PRIME=1 / PI05_ATTN_VIZ=1 都依赖 ENTRY_WRAPPER（prime_entry.py），需要 LITE_LOAD=1；"
+    echo "   显存够想用原生加载就设 PRIME=0 自己手摆（此时注意力热图不可用）。"
     exit 1
   fi
-  export PRIME_TASK="$TASK_DESCRIPTION"
-  export PRIME_POSES_FILE="$POSES"
-  export PRIME_STEPS PRIME_MAX_DELTA
-  [ "${PRIME_FORCE:-0}" = "1" ] && export PRIME_FORCE=1
+  if [ "$PRIME" = "1" ]; then
+    [ -f "$POSES" ] || { echo "❌ 找不到位姿表 $POSES"; exit 1; }
+    export PRIME_TASK="$TASK_DESCRIPTION"
+    export PRIME_POSES_FILE="$POSES"
+    export PRIME_STEPS PRIME_MAX_DELTA
+    [ "${PRIME_FORCE:-0}" = "1" ] && export PRIME_FORCE=1
+  else
+    echo ""
+    echo "PRIME=0：跳过摆位，请自己把臂摆到该任务起点（位姿见上方「起点姿态」）"
+  fi
   LITE_WRAPPER="$PRIME_ENTRY"
 else
   echo ""
