@@ -97,29 +97,25 @@ PY
 - 图标从左到右 7 个：espresso(380) / lungo(416) / americano(445) / **latte(472)** / cappuccino(500) / milk foam(525) / hot water(546)，最右侧 x560+ 是数字显示区。
 
 ### 3. volume_set ✅（top，threshold 模式，dots+targets）
-判定逻辑：三个固定亮斑按档位亮灭，`targets` 逐点比对（亮/灭 == 期望）。
+判定逻辑：三个固定亮斑按档位亮灭，`targets` 逐点比对（亮/灭 == 期望），灰度指标用 `metric=max`。
 
 | dot | ROI | thr | 说明 |
 |---|---|---|---|
-| dot1 | (466,104,475,108) | 55 | 基础亮斑，S/M/L 三档都亮 |
-| dot2 | (460,102,463,104) | 25 | M/L 亮，S 灭 |
-| dot3 | (462,99,464,101) | 30 | 仅 L 亮 |
+| bottom | (458,104,462,108) | 60 | 基础亮斑，S/M/L 三档都亮 |
+| mid | (462,103,464,105) | 60 | M/L 亮，S 灭 |
+| top | (463,101,465,103) | 50 | 仅 L 亮 |
 
 档位映射（`targets`）：
 
-| 档位 | dot1 | dot2 | dot3 |
+| 档位 | bottom | mid | top |
 |---|---|---|---|
 | small | 亮 | 灭 | 灭 |
 | medium | 亮 | 亮 | 灭 |
 | large | 亮 | 亮 | 亮 |
 
 - 三个亮斑都在 top 画面用户框的 ROI `(457,97,474,111)` 内，右侧 x491~499 是固定杯子图标（三档一致，不参与判定）。
-- 实测正样本灰度均值（`$CAL/volume_set/top_{small,medium,large}.jpg`）：
-  - small：dot1=111.2 / dot2=18.0 / dot3=23.2
-  - medium：dot1=113.3 / dot2=69.2 / dot3=21.8
-  - large：dot1=111.7 / dot2=59.0 / dot3=87.8
 - 判定矩阵 3×3 = 9 case 全对（每张图对三档参数分别判定，仅对角线 pass，负样本全 fail）。
-- 最紧 margin 在 dot3 灭态（small 23.2 vs thr 30，margin 6.8）与 dot2 灭态（small 18.0 vs thr 25，margin 7.0），现场亮度波动时留意。
+- ROI/阈值/metric 以 `phase_gate_roi.json` 为准（与 `PHASE_FSM_DESIGN.md` §5.2 一致）；早期 dot1/dot2/dot3 + mean 阈值的方案已废弃（见踩坑 7）。
 
 ### 4. bean_set ✅（top，threshold 模式，dots+targets）
 判定逻辑：豆量档位是**三个竖排指示灯（从上到下）累计亮灯**——001=S、011=M、111=L，与 volume_set 的 S/M/L 逻辑同构。
