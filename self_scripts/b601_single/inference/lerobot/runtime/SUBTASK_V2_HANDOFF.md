@@ -1,6 +1,6 @@
 # 子任务 v2 交接文档（2026-12-17）
 
-> 用途：跨会话交接。记录本次已完成的工作、当前架构、以及**下一步要做的事**（逐子任务设置时长）。
+> 用途：跨会话交接。记录本次已完成的工作、当前架构、以及**下一步要做的事**。
 > 相关设计文档：`PHASE_FSM_DESIGN.md`（阶段状态机 v1.0，仍有效，本文件只补充 v2 子任务入口层的增量）。
 
 ---
@@ -50,52 +50,67 @@
 
 `coffee_mix4ds_12k` / `coffee_mix12k` → **`coffee_mix5ds_12k`**（最新 5ds 数据，798 集 / 504,910 帧 / 36 任务）。已更新：`order_fsm.py` 默认 ckpt、`run_subtask_v2.sh`、`run_order_api.sh`。参考脚本 `g4_2026-12_new_data/run_pi05_coffee_mix5ds.sh`（`rename_map={}`，相机 `hand/front/top` 直进策略）。
 
+### 2.5 逐子任务设置时长（`SUBTASK_TIMEOUTS`）
+
+- 新增 `SUBTASK_TIMEOUTS` 字典，为 6 个动作阶段设置固定单次推理时长（agent 跑满该时长报 `timeout`，FSM 视为正常跑完）：
+  - `PLACE_CUP` 25s · `SELECT_DRINK` 20s · `SET_VOLUME` 30s · `SET_BEAN` 30s · `PRESS_START` 20s · `PLACE_AREA` 18s
+- `_exec_sequential` / `_exec_concurrent` 改为 `SUBTASK_TIMEOUTS.get(st.name, order.timeout_s)` 查表；未列出的阶段（`WAIT_BREW` 走 wait 模式、`PICK_CUP`/`PLACE_DOWN` 等）仍用订单全局 `timeout_s`。
+- `--timeout` / 订单 `timeout_s` 降级为**兜底值**：只对未内置时长的子任务生效。
+
+### 2.6 `PLACE_CUP_PROMPT` 替换为 full_order task11 原文
+
+- 原 prompt 是旧 expo 数据集的措辞（`empty paper cup ... cup dispenser ... silver drip tray`），新模型 `coffee_mix5ds_12k` 训练数据里没有，改为 full_order 数据集 `task11`（`es_s1` = Espresso/Small/bean1）的完整原文：
+
+```
+From the home pose, pick up the cup, place it on the coffee outlet. Use the gripper tip to select Espresso on the coffee machine panel, set the cup volume to Small, set the bean amount to level 1, press the Start button, then return to the home pose.
+```
+
+- 本阶段只取开头放杯动作（`cup_on_tray` 检测不依赖 prompt 措辞），后续 select/set/press 由各阶段分别执行。
+
+### 2.7 `run_subtask_v2.sh` 自动探测/拉起 agent
+
+- 新增 `agent_alive()`：用 unix socket **connect 探测**判断 agent 是否真在监听（不是只看 socket 文件，能识别残留文件）。
+- 非 dry-run 时，模型校验后先探测；未启动则交互式询问 `是否现在后台启动常驻 agent？[y/N]`：
+  - `y` → `nohup bash run_coffee_agent.sh` 后台拉起，轮询最多 90s 等 socket 就绪；超时退出 4。
+  - `n` / 回车 → 退出 4，提示手动启动命令。
+- 非交互（stdin 非 tty）时安全默认：走「取消」退出 4，不悄悄自动拉起。
+
 ---
 
 ## 3. 当前 7 阶段 / 检测门 / 时长对照
 
-| 子任务 | gate | 模式 | 当前时长 |
+| 子任务 | gate | 模式 | 单次推理时长 |
 |---|---|---|---|
-| place_cup | `cup_on_tray` | sequential | **全局 40s** |
-| select_drink | `drink_selected` | sequential | **全局 40s** |
-| set_volume | `volume_set` | sequential | **全局 40s** |
-| set_bean | `bean_set` | sequential | **全局 40s** |
-| press_start | `start_pressed` | sequential | **全局 40s** |
+| place_cup | `cup_on_tray` | sequential | **25s** |
+| select_drink | `drink_selected` | sequential | **20s** |
+| set_volume | `volume_set` | sequential | **30s** |
+| set_bean | `bean_set` | sequential | **30s** |
+| press_start | `start_pressed` | sequential | **20s** |
 | wait_brew | `brew_done` | wait | 20–24s（按饮品 `BREW_DURATIONS`） |
-| place_area | `area_placed` | concurrent | 40s + 命中后续跑 10s |
+| place_area | `area_placed` | concurrent | **18s** + 命中后续跑 10s |
 
-**关键点**：5 个 sequential 阶段的动作时长**当前是全局统一 `timeout_s=40s`**（来自 `--timeout 40` / 订单 `timeout_s`），`Subtask` 上没有 per-subtask 时长字段。检测门 `phase_gate` 自身的等待超时是另一个值 `120s`（`_phase_gate` 内等事件），`frames=5`、`interval=0.2`。
+**关键点**：6 个动作阶段的时长由 `SUBTASK_TIMEOUTS` 字典固定（见 2.5）；`--timeout` / 订单 `timeout_s` 仅作兜底。`wait_brew` 走 wait 模式用 `BREW_DURATIONS`，不受影响。检测门 `phase_gate` 自身的等待超时是另一个值 `120s`（`_phase_gate` 内等事件），`frames=5`、`interval=0.2`。
 
 ---
 
-## 4. 下一步任务：逐子任务设置时长（本交接的待办）
+## 4. 逐子任务设置时长（✅ 已完成）
 
-用户已确认要对这 5 个 sequential 门设置**单独时长**：
+已通过 `SUBTASK_TIMEOUTS` 字典实现（实现方式见 2.5，时长表见第 3 节）：
 
-```
-place_cup / select_drink / set_volume / set_bean / press_start
-```
+| 子任务 | 时长 |
+|---|---|
+| place_cup | 25s |
+| select_drink | 20s |
+| set_volume | 30s |
+| set_bean | 30s |
+| press_start | 20s |
+| place_area | 18s |
 
-### 4.1 当前实现位置（改动点）
+`wait_brew` 保持 `BREW_DURATIONS` 不变。`--timeout` 降级为兜底值，仅对未内置时长的子任务（`pick_cup`/`place_down` 等）生效。
 
-- `Order.timeout_s = 40.0`（全局），`Subtask` dataclass **无** timeout 字段。
-- `_exec_sequential` / `_exec_concurrent` 都调 `self._run_subtask(st.prompt, order.timeout_s, ...)`。
-- `_run_subtask(prompt, timeout, watch=None)` 的 `timeout` 就是动作执行时长（agent 跑满后报 `timeout`，等价「正常跑完」）。
-
-### 4.2 建议改法（Option A，推荐）
-
-1. `Subtask` 加字段 `timeout_s: float | None = None`。
-2. `build_subtasks` / `build_single_subtask` 里按子任务名设置各自时长。
-3. `_exec_sequential` / `_exec_concurrent` 里改为 `timeout = st.timeout_s if st.timeout_s is not None else order.timeout_s`，传给 `_run_subtask`。
-4. （可选）`run_subtask_v2.sh` 暴露 per-subtask `--timeout` 或内置映射表。
-
-> 也可以做一个 `SUBTASK_DURATIONS` 字典（类似 `BREW_DURATIONS`）集中管理各门时长，不改 `Subtask` 结构。
-
-### 4.3 ⚠️ 开始前需先向用户确认
-
-**用户还没有给出 5 个门各自的具体秒数**（目前都还是 40s）。切入新会话后，第一件事是问清楚各门的目标时长，再动手改。建议同时确认：
-- `wait_brew` 的 `BREW_DURATIONS` 和 `place_area` 的 `place_extra_run_s=10s` 是否也要一起调。
-- 是否需要 per-subtask 的 `policy/ckpt`（当前全局单一，review 里「技能级模型配置」建议仍未做）。
+**遗留待确认（未做）：**
+- `place_area` 的 `place_extra_run_s=10s` 是否要一起调（目前只改了动作时长 18s，续跑 10s 保持原样）。
+- 是否需要 per-subtask 的 `policy/ckpt`（当前全局单一）。
 
 ---
 
@@ -106,6 +121,9 @@ place_cup / select_drink / set_volume / set_bean / press_start
 - dry-run：阶段粒度 + touch 细粒度 + 整单展开 + `--json` 纯 JSON 输出。
 - 模拟 RPC：`aborted`（只跑 1 次不重试）、`timeout`、校验拦截（`timeout=NaN`、`place_poll=-1`、`retry=999`、`bean=1.9`）。
 - `_infer_rename_map`：4 个权重 + 不存在路径回退，结果正确。
+- `SUBTASK_TIMEOUTS` 查表映射：整单展开输出正确（place_cup 25s / select_drink 20s / set_volume 30s / set_bean 30s / press_start 20s / place_area 18s）。
+- `PLACE_CUP_PROMPT` 替换为 full_order task11 原文后 `py_compile` 通过。
+- `run_subtask_v2.sh` agent 探测：残留 socket（`Connection refused`）被正确识别为「未启动」，取消路径退出 4；`bash -n` 语法通过。
 
 **未验证（真机）：**
 - **7 个检测门从未真机跑过**（`cup_on_tray`/`drink_selected`/`volume_set`/`bean_set`/`start_pressed`/`brew_done`/`area_placed`）。dry-run 会跳过 `phase_gate`，模拟只替换 `_run_subtask` 返回。
@@ -119,7 +137,7 @@ place_cup / select_drink / set_volume / set_bean / press_start
 | 文件 | 作用 |
 |---|---|
 | `runtime/order_fsm.py` | 状态机 + Subtask 抽象 + 三种原语 + `--subtask` 模式 |
-| `runtime/run_subtask_v2.sh` | 子任务 v2 入口（薄封装，转发 order_fsm） |
+| `runtime/run_subtask_v2.sh` | 子任务 v2 入口（转发 order_fsm + agent 自动探测/拉起） |
 | `runtime/run_subtask.sh` | 旧入口（A1/B1/B2/C1/C2/C3），保留回退，未动 |
 | `runtime/coffee_task_table.sh` | 旧任务表，保留未动 |
 | `runtime/coffee_agent.py` | 常驻 agent（本次改 `_infer_rename_map`） |
@@ -137,4 +155,4 @@ place_cup / select_drink / set_volume / set_bean / press_start
 - dry-run 验证：`bash runtime/run_subtask_v2.sh place_cup --dry-run`
 - 列全部子任务：`python order_fsm.py --list-subtasks`
 - 整单 dry-run：`python order_fsm.py --order '{"drink":"espresso","volume":"small","bean":1,"area":2}' --dry-run`
-- 常驻 agent：`bash run_coffee_agent.sh`（先起服务，`B601_AGENT_SOCKET` 默认 `_logs/coffee_agent.sock`）。
+- 常驻 agent：`bash run_coffee_agent.sh`（或 `systemctl --user start coffee-agent`）。`run_subtask_v2.sh` 非 dry-run 会自动探测并询问是否拉起，通常不用手动先起。

@@ -55,9 +55,13 @@ from typing import Any
 EXIT_OK, EXIT_FAIL, EXIT_TIMEOUT, EXIT_ERROR, EXIT_ABORT = 0, 2, 3, 4, 130
 
 # 与 b601_coffee_mix_5ds 训练集 meta/tasks.parquet 逐字一致的任务文本
+# 放杯阶段：用 full_order 数据集 task11（es_s1=Espresso/Small/bean1）的完整 prompt，
+# 本阶段只需模型完成开头的放杯动作，后续 select/set/press 由各阶段分别执行。
 PLACE_CUP_PROMPT = (
-    "Pick up an empty paper cup from the cup dispenser and place it on the silver "
-    "drip tray under the coffee machine spout. Return to the home pose."
+    "From the home pose, pick up the cup, place it on the coffee outlet. Use the "
+    "gripper tip to select Espresso on the coffee machine panel, set the cup volume "
+    "to Small, set the bean amount to level 1, press the Start button, then return "
+    "to the home pose."
 )
 DRINK_PROMPTS = {
     "espresso": "Use the gripper tip to select Espresso on the coffee machine panel.",
@@ -103,6 +107,17 @@ BREW_DURATIONS = {
     "hot_water": 24,
 }
 
+# 各动作阶段单次推理时长（秒）：agent 跑满该时长报 timeout，FSM 视为正常跑完。
+# 数值取自数据集内各任务时长均值分布；未列出的阶段沿用订单全局 timeout_s（--timeout）。
+SUBTASK_TIMEOUTS = {
+    "PLACE_CUP": 50.0,
+    "SELECT_DRINK": 25.0,
+    "SET_VOLUME": 35.0,
+    "SET_BEAN": 35.0,
+    "PRESS_START": 25.0,
+    "PLACE_AREA": 45.0,
+}
+
 # 策略跑满 duration 时 agent 报 timeout，但对我们而言那是「正常跑完、等待检测」
 _RUN_OK_RESULTS = ("ok", "timeout")
 
@@ -121,7 +136,8 @@ class Order:
     place_wait_s: float = 5.0      # 放置检测：先等 5s 再开始轮询
     place_poll_s: float = 1.0      # 放置检测：每 1s 检测一次
     place_timeout_s: float = 30.0  # 放置检测：总超时
-    place_extra_run_s: float = 10.0  # 检测到杯子后，再让模型继续执行 10s 再终止
+    place_extra_run_s: float = 5.0  # 检测到杯子后，再让模型继续执行 5s 再终止
+    skip_volume_bean: bool = True   # True：整单跳过杯量/豆量阶段（动作+检测，默认跳过）
 
     def validate(self) -> None:
         if self.drink not in DRINKS:
@@ -151,6 +167,11 @@ class Order:
                 raise ValueError(f"bean 必须是整数，收到 {bean!r}")
             if isinstance(area, bool) or not isinstance(area, int):
                 raise ValueError(f"area 必须是整数，收到 {area!r}")
+            _skip = data.get("skip_volume_bean", True)
+            if isinstance(_skip, str):
+                _skip = _skip.strip().lower() in ("1", "true", "yes", "on")
+            if not isinstance(_skip, bool):
+                raise ValueError(f"skip_volume_bean 必须是布尔，收到 {_skip!r}")
             order = Order(
                 drink=str(data["drink"]).strip().lower(),
                 volume=str(data.get("volume", "medium")).strip().lower(),
@@ -164,7 +185,8 @@ class Order:
                 place_wait_s=float(data.get("place_wait_s", 5.0)),
                 place_poll_s=float(data.get("place_poll_s", 1.0)),
                 place_timeout_s=float(data.get("place_timeout_s", 30.0)),
-                place_extra_run_s=float(data.get("place_extra_run_s", 10.0)),
+                place_extra_run_s=float(data.get("place_extra_run_s", 5.0)),
+                skip_volume_bean=_skip,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"订单字段非法：{exc}") from exc
@@ -196,7 +218,7 @@ def build_subtasks(order: Order) -> list[Subtask]:
         Subtask("PLACE_CUP", PLACE_CUP_PROMPT, "cup_on_tray", {}),
         Subtask("SELECT_DRINK", DRINK_PROMPTS[order.drink], "drink_selected", {"drink": order.drink}),
     ]
-    if order.drink != "hot_water":
+    if order.drink != "hot_water" and not order.skip_volume_bean:
         subtasks += [
             Subtask("SET_VOLUME", VOLUME_PROMPTS[order.volume], "volume_set", {"volume": order.volume}),
             Subtask("SET_BEAN", BEAN_PROMPTS[order.bean], "bean_set", {"bean": order.bean}),
@@ -400,19 +422,25 @@ class OrderFSM:
             timeout=120.0,
         )
 
-    def _request_abort(self) -> None:
-        """向常驻 agent 发 stop(aborted)，让当前子任务尽快平滑归零。
+    def _request_zero(self) -> None:
+        """向常驻 agent 发 zero 并等待归零完成，让机械臂回到零位。
 
-        仅在人机交互中止（SIGINT/SIGTERM）时调用；agent 收到后结束当前 run 并归零。
+        所有中止/失败路径（人为中止、阶段检测失败、超时、内部错误）都会调用，
+        确保 agent 结束后机械臂停在零位，而不是停在最后动作位姿。
         """
         if self.client is None:
+            self._log("归零请求被跳过：未连接常驻 agent")
             return
         try:
-            self.client.transact(
-                {"op": "stop", "reason": "aborted"}, {"stop_ack"}, timeout=2.0
-            )
-        except Exception:  # noqa: BLE001 - 中止时尽力而为，失败不影响退出
-            pass
+            self.client.transact({"op": "zero"}, {"zeroed"}, timeout=65.0)
+        except Exception as exc:  # noqa: BLE001 - 归零尽力而为，失败不影响退出码
+            self._log(f"归零请求失败（机械臂可能未回零位）：{exc!r}")
+
+    def _abort(self, result: str, error: str, started: str) -> dict[str, Any]:
+        """统一中止收尾：置 ABORT 状态、确保归零，再返回结果。"""
+        self.state = "ABORT"
+        self._request_zero()
+        return self._finish(result, error, started)
 
     def _do_subtask(self, st: Subtask, order: Order) -> dict[str, Any]:
         """统一入口：按 gate_mode 分发到三种执行原语。"""
@@ -446,7 +474,8 @@ class OrderFSM:
                 return {"name": st.name, "ok": True, "attempts": 1, "note": "dry-run"}
 
             self._log(f"{st.name} 执行（attempt {attempt + 1}/{order.retry + 1}）...")
-            done = self._run_subtask(st.prompt, order.timeout_s)
+            timeout = SUBTASK_TIMEOUTS.get(st.name, order.timeout_s)
+            done = self._run_subtask(st.prompt, timeout)
             result = done.get("result")
             if result == "aborted":
                 return {"name": st.name, "ok": False, "aborted": True, "error": "人为中止"}
@@ -491,7 +520,8 @@ class OrderFSM:
                           f"(area={area}, 命中后继续 {order.place_extra_run_s}s)")
                 return {"name": st.name, "ok": True, "attempts": 1, "note": "dry-run"}
             self._log(f"{st.name} 执行（attempt {attempt + 1}/{order.retry + 1}，并发检测放置完成）...")
-            done = self._run_subtask(st.prompt, order.timeout_s, watch=watch)
+            timeout = SUBTASK_TIMEOUTS.get(st.name, order.timeout_s)
+            done = self._run_subtask(st.prompt, timeout, watch=watch)
             result = done.get("result")
             if result == "aborted":
                 return {"name": st.name, "ok": False, "aborted": True, "error": "人为中止"}
@@ -513,26 +543,19 @@ class OrderFSM:
                 res = self._do_subtask(st, order)
                 self.stage_results.append(res)
                 if res.get("aborted"):
-                    self.state = "ABORT"
-                    return self._finish("aborted", res.get("error", "人为中止"), started)
+                    return self._abort("aborted", res.get("error", "人为中止"), started)
                 if not res["ok"]:
-                    self.state = "ABORT"
-                    return self._finish("fail", res.get("error", "阶段失败"), started)
+                    return self._abort("fail", res.get("error", "阶段失败"), started)
             self.state = "DONE"
             return self._finish("ok", "", started)
         except KeyboardInterrupt:
-            self.state = "ABORT"
-            self._request_abort()
-            return self._finish("aborted", "人为中止", started)
+            return self._abort("aborted", "人为中止", started)
         except TimeoutError as exc:
-            self.state = "ABORT"
-            return self._finish("timeout", str(exc), started)
+            return self._abort("timeout", str(exc), started)
         except RuntimeError as exc:
-            self.state = "ABORT"
-            return self._finish("error", str(exc), started)
+            return self._abort("error", str(exc), started)
         except ValueError as exc:
-            self.state = "ABORT"
-            return self._finish("error", str(exc), started)
+            return self._abort("error", str(exc), started)
 
     def run_single(self, st: Subtask, order: Order) -> dict[str, Any]:
         """只执行一个子任务（--subtask 模式），复用 _do_subtask 的执行与检测。"""
@@ -543,22 +566,16 @@ class OrderFSM:
         try:
             res = self._do_subtask(st, order)
         except KeyboardInterrupt:
-            self.state = "ABORT"
-            self._request_abort()
-            return self._finish("aborted", "人为中止", started)
+            return self._abort("aborted", "人为中止", started)
         except TimeoutError as exc:
-            self.state = "ABORT"
-            return self._finish("timeout", str(exc), started)
+            return self._abort("timeout", str(exc), started)
         except RuntimeError as exc:
-            self.state = "ABORT"
-            return self._finish("error", str(exc), started)
+            return self._abort("error", str(exc), started)
         self.stage_results.append(res)
         if res.get("aborted"):
-            self.state = "ABORT"
-            return self._finish("aborted", res.get("error", "人为中止"), started)
+            return self._abort("aborted", res.get("error", "人为中止"), started)
         if not res["ok"]:
-            self.state = "ABORT"
-            return self._finish("fail", res.get("error", "阶段失败"), started)
+            return self._abort("fail", res.get("error", "阶段失败"), started)
         self.state = "DONE"
         return self._finish("ok", "", started)
 
@@ -593,8 +610,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--ckpt", default="", help="pi05 权重（默认 B601_ORDER_MODEL）")
     p.add_argument("--policy", default=None, help="act/pi05（默认 B601_ORDER_POLICY）")
     p.add_argument("--retry", type=int, default=None, help="失败重试上限")
-    p.add_argument("--timeout", type=float, default=None, help="单子任务执行上限（秒）")
+    p.add_argument("--timeout", type=float, default=None, help="子任务执行上限（秒，仅兜底；内置固定时长的阶段用 SUBTASK_TIMEOUTS）")
     p.add_argument("--brew-wait", type=float, default=None, help="萃取等待秒数（>0 覆盖默认时长，=0 用饮品默认时长）")
+    p.add_argument("--with-volume-bean", action="store_true",
+                   help="整单不跳过杯量/豆量阶段（默认跳过；四种咖啡也执行+检测）")
     p.add_argument("--dry-run", action="store_true", help="只打印计划，不动机器人")
     p.add_argument("--status-file", default="", help="结果 JSON 落盘路径")
     p.add_argument("--json", action="store_true", help="只打印结果 JSON")
@@ -613,6 +632,8 @@ def _load_order(args: argparse.Namespace) -> Order:
         order.timeout_s = args.timeout
     if args.brew_wait is not None:
         order.brew_wait_s = args.brew_wait
+    if args.with_volume_bean:
+        order.skip_volume_bean = False
     return order
 
 
@@ -643,7 +664,7 @@ def _list_subtasks() -> None:
 
 
 def _handle_sigterm(signum: int, _frame: Any) -> None:
-    """SIGTERM 视同 Ctrl+C：走「发 stop(aborted) → 归零 → 130」路径。"""
+    """SIGTERM 视同 Ctrl+C：走「置 ABORT → 发 zero 归零 → 130」路径。"""
     raise KeyboardInterrupt
 
 

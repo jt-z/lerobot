@@ -23,7 +23,7 @@
 #   --area 1|2|3                                       place_area 用
 #   --ckpt PATH                                        覆盖权重目录（默认 coffee_mix5ds_12k）
 #   --policy pi05|act                                  执行策略，默认 pi05
-#   --timeout 40                                       单子任务最长执行秒数，默认 40
+#   --timeout 40                                       子任务最长执行秒数（默认 40；6 个动作阶段有内置固定时长，此值仅作兜底）
 #   --retry 2                                          阶段检测失败重试上限，默认 2
 #   --brew-wait SEC                                    wait_brew 萃取等待（>0 覆盖默认）
 #   --status-file PATH                                 自定义结果 JSON 路径
@@ -37,8 +37,9 @@
 #   bash run_subtask_v2.sh bean2
 #   bash run_subtask_v2.sh place_area --area 2
 #
-# 常驻 agent：先 `bash run_coffee_agent.sh` 起服务；order_fsm.py 会自动连
-# B601_AGENT_SOCKET（默认 _logs/coffee_agent.sock）。socket 不在会报错退出 4。
+# 常驻 agent：非 dry-run 时自动检测 B601_AGENT_SOCKET（默认 _logs/coffee_agent.sock）
+# 是否连通；未启动会询问是否后台拉起 run_coffee_agent.sh。也可手动：
+#   bash run_coffee_agent.sh   或   systemctl --user start coffee-agent
 
 set -u
 
@@ -48,6 +49,24 @@ DEFAULT_STATUS_FILE="$LOG_DIR/subtask_v2_last.json"
 
 FSM="$HERE/order_fsm.py"
 PY="${B601_PY:-$HOME/dev/miniforge3/envs/lerobot_b601/bin/python}"
+
+# 常驻 agent 的 unix socket（与 order_fsm.py / run_coffee_agent.sh 同一默认路径）
+SOCKET="${B601_AGENT_SOCKET:-$LOG_DIR/coffee_agent.sock}"
+
+# 检测 agent 是否在跑：socket 文件存在且能连通
+agent_alive() {
+  [ -S "$SOCKET" ] || return 1
+  "$PY" - "$SOCKET" <<'PYEOF' >/dev/null 2>&1
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(1.0)
+try:
+    s.connect(sys.argv[1])
+except OSError:
+    sys.exit(1)
+s.close()
+PYEOF
+}
 
 NAME=""
 MODEL="${B601_ORDER_MODEL:-$HOME/pi05_bf16/coffee_mix5ds_12k}"
@@ -110,6 +129,33 @@ if [ "$DRY_RUN" != "1" ] && [ ! -f "$MODEL/model.safetensors" ]; then
   echo "❌ 模型不存在：$MODEL"
   echo "   可用 --ckpt PATH 或 B601_ORDER_MODEL 覆盖（默认 ~/pi05_bf16/coffee_mix5ds_12k）"
   exit 4
+fi
+
+# 非 dry-run：自动检测常驻 agent，未启动则询问是否后台拉起（免手动查看状态）
+if [ "$DRY_RUN" != "1" ] && ! agent_alive; then
+  echo "⚠️ 未检测到常驻 agent（socket: $SOCKET）"
+  _ans=""
+  read -r -p "是否现在后台启动常驻 agent？[y/N] " _ans || true
+  case "$_ans" in
+    [Yy]|[Yy][Ee][Ss])
+      echo "启动中：nohup bash run_coffee_agent.sh（日志 $LOG_DIR/coffee_agent_nohup.log）"
+      nohup bash "$HERE/run_coffee_agent.sh" >> "$LOG_DIR/coffee_agent_nohup.log" 2>&1 &
+      _i=0
+      while ! agent_alive && [ "$_i" -lt 90 ]; do
+        sleep 1
+        _i=$((_i + 1))
+      done
+      if ! agent_alive; then
+        echo "❌ 等待 agent 就绪超时（90s），请查看日志：$LOG_DIR/coffee_agent_nohup.log" >&2
+        exit 4
+      fi
+      echo "✅ agent 已就绪"
+      ;;
+    *)
+      echo "已取消。可手动启动：bash $HERE/run_coffee_agent.sh  或  systemctl --user start coffee-agent"
+      exit 4
+      ;;
+  esac
 fi
 
 mkdir -p "$LOG_DIR"

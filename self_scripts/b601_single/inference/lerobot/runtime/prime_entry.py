@@ -24,6 +24,10 @@
   LITE_LOAD=1       同 lx/tools/pi05_lite.py，构建期跳过 lm_head（12GB 卡必需）
 
 不设 PRIME_TASK / PRIME_POSE 时本脚本行为与 pi05_lite.py 完全一致。
+
+开了 PI05_ATTN_VIZ=1 时还会额外装载 self_scripts/tools/pi05_attn_viz.py，
+把「动作 expert 对文本/图像 token 的注意力」实时画到 Rerun（可选落 MP4），
+只在本就该算注意力权重的 eager 路径上取一次引用，不增加前向，默认关闭零开销。
 """
 from __future__ import annotations
 
@@ -51,6 +55,26 @@ def _load_lite():
 
 
 _GUARD = None
+_VIZ = None
+
+
+def _install_attn_viz() -> None:
+    """按需装载 pi05 注意力可视化（PI05_ATTN_VIZ=1），失败只提示、不影响推理。"""
+    global _VIZ
+    if os.environ.get("PI05_ATTN_VIZ", "0") != "1":
+        return
+    path = REPO_ROOT / "self_scripts" / "tools" / "pi05_attn_viz.py"
+    if not path.exists():
+        print(f"⚠️  找不到注意力可视化 {path}，跳过", flush=True)
+        return
+    try:
+        spec = importlib.util.spec_from_file_location("_pi05_attn_viz", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if mod.install():
+            _VIZ = mod
+    except Exception as exc:
+        print(f"⚠️  装载注意力可视化失败（推理继续）：{exc!r}", flush=True)
 
 
 def _install_action_guard() -> None:
@@ -150,11 +174,16 @@ def main() -> None:
 
     _install_action_guard()
     _install_hook()
+    _install_attn_viz()
 
     from lerobot.scripts.lerobot_rollout import main as rollout_main
 
     sys.argv[0] = "lerobot-rollout"
-    rollout_main()
+    try:
+        rollout_main()
+    finally:
+        if _VIZ is not None:
+            _VIZ.shutdown()
 
 
 if __name__ == "__main__":

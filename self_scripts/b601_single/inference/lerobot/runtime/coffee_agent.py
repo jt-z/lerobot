@@ -81,6 +81,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 EXIT_CODES = {
     "ok": 0,
     "operator_fail": 2,
@@ -113,6 +115,11 @@ JOINT_DIRECTIONS = {
     "wrist_roll": -1.0,
     "gripper": -1.0,
 }
+
+# 标准零位来源：该数据集 ep0 首帧 observation.state（可用 B601_HOME_DATASET 覆盖）
+DEFAULT_HOME_DATASET = str(
+    Path.home() / "dev" / "lerobot" / "lx" / "b601_pi05_coffee_full_order_20261208_100802"
+)
 
 # pi0.5 相机名映射（与 run_pi05_coffee_expo.sh 一致）
 PI05_RENAME_MAP = {
@@ -261,8 +268,10 @@ class CoffeeAgent:
                 )
             if not Path(dev).exists():
                 raise SystemExit(f"❌ 相机不存在：{dev}（B601_AGENT_CAM_{name.upper()}）")
+            rot = int(os.environ.get(f"B601_AGENT_CAM_{name.upper()}_ROTATION", "0"))
             cameras[name] = OpenCVCameraConfig(
-                index_or_path=Path(dev), fps=30, width=640, height=480, fourcc="MJPG"
+                index_or_path=Path(dev), fps=30, width=640, height=480, fourcc="MJPG",
+                rotation=rot,
             )
 
         port = os.environ.get("B601_FOLLOWER_PORT", "can0")
@@ -643,15 +652,115 @@ class CoffeeAgent:
             if sess.stop_event.wait(0.05):
                 break
 
-    def _bind_home_position(self, task: str, ctx: Any) -> None:
-        """以 A1 起点为固定零位：首次 A1 时记录，之后每段 teardown 都回到这里，避免链式漂移。"""
+    @staticmethod
+    def _load_home_position() -> dict | None:
+        """从标准零位数据集 ep0 首帧 observation.state 读取关节零位（动作坐标系，度）。"""
+        dataset = Path(os.environ.get("B601_HOME_DATASET", DEFAULT_HOME_DATASET)).expanduser()
+        info_path = dataset / "meta" / "info.json"
+        if not info_path.is_file():
+            log.warning("标准零位数据集缺少 meta/info.json：%s", dataset)
+            return None
+        try:
+            import pyarrow.compute as pc
+            import pyarrow.parquet as pq
+
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+            names = info["features"]["observation.state"]["names"]
+            state = None
+            for path in sorted((dataset / "data").rglob("*.parquet")):
+                table = pq.read_table(
+                    path, columns=["episode_index", "frame_index", "observation.state"]
+                )
+                hit = table.filter(
+                    pc.and_(
+                        pc.equal(table["episode_index"], 0),
+                        pc.equal(table["frame_index"], 0),
+                    )
+                )
+                if hit.num_rows:
+                    state = hit["observation.state"][0].as_py()
+                    break
+            if state is None or len(state) != len(names):
+                log.warning("标准零位读取失败：%s 中找不到 ep0 首帧或维度不符", dataset)
+                return None
+            home = {str(name): float(value) for name, value in zip(names, state)}
+            log.info(
+                "已从数据集加载标准零位（%s ep0 首帧）：%s",
+                dataset,
+                " ".join(f"{k[:-4]}={v:.2f}" for k, v in home.items()),
+            )
+            return home
+        except Exception:  # noqa: BLE001 - 数据集异常时退回旧逻辑
+            log.exception("加载标准零位失败：%s", dataset)
+            return None
+
+    def _get_home_position(self) -> dict | None:
         if self._home_position is None:
-            initial = getattr(ctx.hardware, "initial_position", None)
-            if task == "A1" and initial:
-                self._home_position = dict(initial)
-                log.info("已记录固定零位（A1 起点，%d 个关节）", len(self._home_position))
+            self._home_position = self._load_home_position()
+        return self._home_position
+
+    def _bind_home_position(self, task: str, ctx: Any) -> None:
+        """每段 teardown 都回到数据集 ep0 首帧定义的标准零位，避免链式漂移。"""
+        home = self._get_home_position()
+        if home is not None:
+            ctx.hardware.initial_position = dict(home)
             return
-        ctx.hardware.initial_position = dict(self._home_position)
+        # 数据集不可用时退回旧逻辑：仅 A1 起点记录
+        initial = getattr(ctx.hardware, "initial_position", None)
+        if task == "A1" and initial:
+            self._home_position = dict(initial)
+            log.info("标准零位不可用，退化记录 A1 起点（%d 个关节）", len(self._home_position))
+
+    def _prime_to_task_pose(self, prompt: str) -> None:
+        """把机械臂摆到该任务在训练集里的「真实首帧位姿」（关节空间线性 ramp）。
+
+        pi0.5 是闭环策略，但起手姿态必须在训练分布内；触屏四阶段（选饮品/调杯量/调豆量/按开始）
+        的首帧离零位有 40~65°，从零位直接推理会落到分布外。摆位必须和推理在同一进程、同一条 CAN，
+        因此放在 build_rollout_context 之后、strategy.run 之前（这里在 strategy.setup 后调用）。
+
+        环境变量：
+          B601_PRIME=0            关闭摆位（默认开启）
+          B601_PRIME_POSES_FILE   位姿表路径（默认 g4_2026-12_new_data/task_start_poses_coffee_mix5ds.tsv）
+          B601_PRIME_STEPS        插值步数（默认 90 ≈ 3s @30fps）
+          B601_PRIME_FPS          默认 30
+          B601_PRIME_MAX_DELTA    单关节最大允许变化（默认 90°）
+          B601_PRIME_FORCE=1      忽略单关节限幅
+        """
+        if os.environ.get("B601_PRIME", "1") != "1" or not prompt:
+            return
+        poses_file = os.environ.get("B601_PRIME_POSES_FILE") or str(
+            Path(__file__).resolve().parent.parent
+            / "g4_2026-12_new_data"
+            / "task_start_poses_coffee_mix5ds.tsv"
+        )
+        if not Path(poses_file).exists():
+            log.info("跳过摆位：位姿表不存在 %s", poses_file)
+            return
+        try:
+            from prime_to_task_pose import parse_poses, ramp_to_pose
+        except Exception as exc:  # noqa: BLE001 - 摆位模块缺失时降级为不摆位
+            log.warning("摆位模块不可用，跳过摆位：%r", exc)
+            return
+        try:
+            hit = parse_poses(Path(poses_file)).get(prompt)
+        except Exception as exc:  # noqa: BLE001 - 位姿表解析失败时降级为不摆位
+            log.warning("位姿表解析失败，跳过摆位：%r", exc)
+            return
+        if not hit:
+            log.info("跳过摆位：位姿表里没有任务文本 %r", prompt)
+            return
+        target = np.asarray(hit["pose"], dtype=np.float32)
+        log.info("摆位到任务首帧（task_index=%d, episode=%d）", hit["task_index"], hit["episode"])
+        rc = ramp_to_pose(
+            self.robot,
+            target,
+            steps=int(os.environ.get("B601_PRIME_STEPS", "90")),
+            fps=float(os.environ.get("B601_PRIME_FPS", "30")),
+            max_delta=float(os.environ.get("B601_PRIME_MAX_DELTA", "90")),
+            force=os.environ.get("B601_PRIME_FORCE", "0") == "1",
+        )
+        if rc != 0:
+            raise RuntimeError(f"摆位被单关节限幅拦下（rc={rc}），中止本段推理")
 
     def _execute_run(self, sess: _Session, timeout: float, prompt: str, ckpt: str,
                      watch: dict | None = None) -> None:
@@ -680,6 +789,7 @@ class CoffeeAgent:
             play_sounds=False,
             device=self.device,
             rename_map=rename_map,
+            return_to_initial_position=False,  # 归零改由 agent 侧闭环归零完成
         )
 
         log.info(
@@ -705,18 +815,24 @@ class CoffeeAgent:
             watcher.start()
         try:
             strategy.setup(ctx)
+            self._prime_to_task_pose(prompt)
             with (self._cart_guard.active() if self._cart_guard else nullcontext()):
                 strategy.run(ctx)
         finally:
             watch_stop.set()
             if watcher is not None:
                 watcher.join(timeout=2.0)
-            # setup 失败也要 teardown：停掉 inference engine，并尽量把机械臂带回零位
-            strategy.teardown(ctx)
-            log.info(
-                "子任务收尾完成（归零目标：%s）",
-                "A1 记录的固定零位" if self._home_position else "本段起点",
-            )
+            # setup 失败也要 teardown：停掉 inference engine，再做闭环归零
+            try:
+                strategy.teardown(ctx)
+            finally:
+                home = self._home_position or getattr(ctx.hardware, "initial_position", None)
+                residual = self._smooth_home(home) if home else None
+                log.info(
+                    "子任务收尾完成（归零目标：%s，最大残差：%s）",
+                    "数据集标准零位" if self._home_position else "本段起点",
+                    f"{residual:.2f}°" if residual is not None else "跳过",
+                )
 
     def _execute_replay(
         self, sess: _Session, timeout: float, dataset_root: str, episode: int
@@ -748,11 +864,8 @@ class CoffeeAgent:
         )
 
         initial = {k: v for k, v in self.robot.get_observation().items() if k.endswith(".pos")}
-        if self._home_position is None and sess.task == "A1" and initial:
-            self._home_position = dict(initial)
-            log.info("已记录固定零位（A1 起点，%d 个关节）", len(self._home_position))
-        home = dict(self._home_position) if self._home_position else initial
-        log.info("replay 归零目标：%s", "A1 记录的固定零位" if self._home_position else "replay 起点")
+        home = dict(self._get_home_position() or initial)
+        log.info("replay 归零目标：%s", "数据集标准零位" if self._home_position else "replay 起点")
         timer = CycleTimer(fps, records_data=False)
         deadline = time.monotonic() + timeout
         try:
@@ -781,23 +894,57 @@ class CoffeeAgent:
             timer.log_run_summary()
             self._smooth_home(home)
 
-    def _smooth_home(self, target: dict, duration_s: float = 3.0, fps: int = 50) -> None:
-        """replay 结束后慢速归零（优先固定零位，否则回到 replay 起点）。"""
+    def _smooth_home(
+        self,
+        target: dict,
+        duration_s: float = 3.0,
+        fps: int = 50,
+        tol_deg: float = 1.0,
+        settle_timeout_s: float = 3.0,
+        hold_s: float = 0.5,
+    ) -> float | None:
+        """慢速插值到目标位姿，再闭环收敛 + 保持，返回最终最大残差（度）。"""
         if not target:
-            return
+            return None
         from lerobot.utils.robot_utils import precise_sleep
 
+        def _obs_positions() -> dict:
+            return {k: float(v) for k, v in self.robot.get_observation().items() if k in target}
+
         try:
-            current = {k: v for k, v in self.robot.get_observation().items() if k in target}
+            current = _obs_positions()
             steps = max(int(duration_s * fps), 1)
             for step in range(1, steps + 1):
                 t = step / steps
                 self.robot.send_action({k: current[k] * (1 - t) + target[k] * t for k in current})
                 precise_sleep(1 / fps)
+
+            # 闭环收敛：持续下发目标，直到残差进入容差或超时
+            deadline = time.monotonic() + settle_timeout_s
+            while True:
+                self.robot.send_action({k: target[k] for k in current})
+                pos = _obs_positions()
+                residual = max(abs(target[k] - pos[k]) for k in target)
+                if residual <= tol_deg or time.monotonic() >= deadline:
+                    break
+                precise_sleep(0.1)
+
+            # 保持一小段时间，确保机械臂停稳后再交给下一段
+            for _ in range(max(int(hold_s * 20), 1)):
+                self.robot.send_action({k: target[k] for k in current})
+                precise_sleep(1 / 20)
         except Exception:  # noqa: BLE001 - 归零失败也不能让 agent 退出
-            log.exception("replay 归零失败")
-        else:
-            log.info("replay 归零完成")
+            log.exception("归零失败")
+            return None
+
+        final = _obs_positions()
+        residual = max(abs(target[k] - final[k]) for k in target)
+        log.info(
+            "归零完成：最大残差 %.2f°（%s）",
+            residual,
+            "达标" if residual <= tol_deg else "超过容差，可能被挡/限位",
+        )
+        return residual
 
     # ------------------------------------------------------------------ 热切换
 
@@ -916,6 +1063,14 @@ class CoffeeAgent:
         )
         self._handover_thread.start()
 
+    def _ensure_zero(self) -> None:
+        """主动把机械臂平滑带回标准零位（abort 兜底，不依赖 teardown）。"""
+        home = self._get_home_position()
+        if not home:
+            log.warning("尚无标准零位（标准零位数据集不可用），无法主动归零")
+            return
+        self._smooth_home(home, duration_s=4.0)
+
     def _start_zero(self, req: dict, conn: socket.socket, wlock: threading.Lock) -> None:
         """只停当前会话并等待归零，不启动新策略。"""
         with self._lock:
@@ -928,10 +1083,23 @@ class CoffeeAgent:
                 return
             old = self._session
             old_thread = self._run_thread
-            if old is None:
-                self._send(conn, wlock, {"event": "zeroed", "already": True})
-                return
             self._handover = True
+
+        if old is None:
+            log.info("归零请求：无活动会话，主动平滑归零")
+            self._send(conn, wlock, {"event": "zeroing", "task": "idle"})
+
+            def worker_idle() -> None:
+                try:
+                    self._ensure_zero()
+                    self._send(conn, wlock, {"event": "zeroed", "task": "idle", "already": True})
+                finally:
+                    with self._lock:
+                        self._handover = False
+
+            self._handover_thread = threading.Thread(target=worker_idle, name="zero", daemon=True)
+            self._handover_thread.start()
+            return
 
         log.info("归零请求：停止 %s 并等待归零", old.policy)
         self._send(conn, wlock, {"event": "zeroing", "task": old.task})
@@ -952,6 +1120,7 @@ class CoffeeAgent:
                         {"event": "error", "error": "internal", "message": "60s 内未完成归零"},
                     )
                     return
+                self._ensure_zero()
                 log.info("归零完成：%s", old.task)
                 self._send(conn, wlock, {"event": "zeroed", "task": old.task, "already": False})
             finally:
