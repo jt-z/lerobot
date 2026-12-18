@@ -26,6 +26,8 @@
 #
 # 按键结束每个 episode（lerobot-record 内置）：
 #   n/右方向键=结束本集并保存 | r/左方向键=丢弃当前这一集（不保存）重录 | q/Esc=停止整个录制
+#   z=一键收尾（b601_common/11_voice_rate_guard.py 注入）：取消跟随 → 平滑插值回零位
+#     → 保持 0.5s → 自动保存本集；轨迹末尾因此总带一段标准"回 home pose"，与 prompt 一致
 #
 # 安全须知（与 02_record.sh 一致）：
 #   1. 采集前请确保主从臂已校准（self_scripts/b601_common/02_follower_calibration.sh / 01_leader_calibration.sh）
@@ -66,6 +68,47 @@ REGION_PROMPTS=(
 )
 MAX_REGION=$(( ${#REGION_PROMPTS[@]} - 1 ))
 
+# ==================== 每集时长回显 ====================
+# 后台轮询 meta/episodes：一保存新的一集就打印它的时长 + 最近 5 集，
+# 短于 EP_MIN_S 的标 ⚠️（按 n 按早了会得到 1~3 秒的废集，事后很难发现）。
+EP_MIN_S="${EP_MIN_S:-6}"
+_ep_durations() {
+  local data_dir="$1" since="$2"
+  local py
+  py="$(command -v python3 || command -v python)"
+  "$py" - "$data_dir" "$since" "$EP_MIN_S" <<'PY'
+import glob
+import sys
+import time
+
+import pyarrow.parquet as pq
+
+ds, since, min_s = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
+seen, recent = set(), []
+print(f"⏱️  每保存一集打印时长（短于 {min_s:.1f}s 标 ⚠️）", flush=True)
+while True:
+    rows = {}
+    try:
+        for f in glob.glob(f"{ds}/meta/episodes/**/*.parquet", recursive=True):
+            t = pq.read_table(f, columns=["episode_index", "length"]).to_pydict()
+            rows.update({int(k): int(v) for k, v in zip(t["episode_index"], t["length"])})
+    except Exception:
+        time.sleep(0.5)
+        continue
+    for ep in sorted(rows):
+        if ep in seen or ep < since:
+            continue
+        seen.add(ep)
+        dur = rows[ep] / 30.0
+        recent.append(dur)
+        tail = " / ".join(f"{d:.1f}" for d in recent[-5:])
+        flag = f"   ⚠️ 只有 {dur:.1f}s，疑似误触 n 提前结束" if dur < min_s else ""
+        print(f"📼 ep {ep}: {dur:.1f}s   最近5集: {tail}{flag}", flush=True)
+    time.sleep(0.5)
+PY
+}
+
+
 # ==================== 环境检查 ====================
 if ! command -v lerobot-record >/dev/null 2>&1; then
   echo "未找到 lerobot-record，尝试激活 lerobot conda 环境..."
@@ -84,6 +127,10 @@ if ! command -v lerobot-record >/dev/null 2>&1; then
   exit 1
 fi
 echo "✅ lerobot-record 可用"
+
+# 与 lerobot-record 同环境的解释器：不依赖 PATH 里是否有 python 别名
+PY_BIN="$(dirname "$(command -v lerobot-record)")/python"
+[ -x "$PY_BIN" ] || PY_BIN="$(command -v python3)"
 
 # ==================== 命令行参数 ====================
 usage() {
@@ -197,6 +244,19 @@ export HF_ENDPOINT=https://hf-mirror.com
 EPISODE_TIME=600
 RESET_TIME=5    # 重置环境时长（秒）；按 n / 右方向键可提前跳过等待
 FPS=30
+
+# 一键回零并结束本集（沿用 b601_common/11_voice_rate_guard.py 的 z 快捷键）：
+# 按 z → 立刻取消跟随主臂 → 从当前位姿平滑插值回零位 → 保持 0.5s → 自动保存本集。
+# 插值帧照常写进数据集，轨迹末尾就是标准"回 home pose"段，与 prompt 一致。
+HOME_KEY="${HOME_KEY:-z}"            # 置空（HOME_KEY=）可关闭
+HOME_SECONDS="${HOME_SECONDS:-2.5}"  # 回零插值时长
+HOME_HOLD="${HOME_HOLD:-0.5}"        # 到零位后保持时长
+HOME_REENGAGE="${HOME_REENGAGE:-3.0}" # 保存完成后从零位缓慢对齐回主臂的时长
+VOICE_GUARD="$(dirname "$(readlink -f "$0")")/../b601_common/11_voice_rate_guard.py"
+if [ -n "$HOME_KEY" ] && [ ! -f "$VOICE_GUARD" ]; then
+  echo "⚠️  未找到 $VOICE_GUARD，一键回零快捷键不可用（其余录制功能不受影响）"
+  HOME_KEY=""
+fi
 
 # ==================== 采集前检查 ====================
 echo "1. 检查硬件..."
@@ -319,7 +379,8 @@ echo "采集频率：${FPS} Hz"
 echo "=========================================="
 echo ""
 echo -e "📝 按键控制（录制过程中随时可用，注意焦点保持在终端窗口）："
-echo -e "   n / 右方向键 = 当前 episode 演示完成，结束录制并保存"
+echo -e "   z            = 一键收尾：取消跟随 → ${HOME_SECONDS}s 平滑插值回零位 → 保持 ${HOME_HOLD}s → 保存本集"
+echo -e "   n / 右方向键 = 当前 episode 演示完成，结束录制并保存（从臂停在当前位姿）"
 echo -e "   r / 左方向键 = 丢弃当前这一集（不保存）并重录"
 echo -e "   q / Esc      = 停止整个录制（本区剩余集数不再录，脚本会停下，不会自动跳到下一区）"
 echo ""
@@ -363,7 +424,15 @@ for region in "${REGIONS[@]}"; do
   echo "📝 日志：$LOG_FILE"
   echo ""
 
-  RECORD_CMD="lerobot-record \
+  # lerobot-record 前面套一层 b601_common/11_voice_rate_guard.py：
+  # 开启 z 键「一键回零并结束本集」（HOME_KEY 为空时直接用裸 lerobot-record）。
+  if [ -n "$HOME_KEY" ]; then
+    RECORD_BIN="\"$PY_BIN\" \"$VOICE_GUARD\" --home-key=$HOME_KEY --home-seconds=$HOME_SECONDS --home-hold=$HOME_HOLD --reengage-seconds=$HOME_REENGAGE --"
+  else
+    RECORD_BIN="lerobot-record"
+  fi
+
+  RECORD_CMD="$RECORD_BIN \
     --robot.type=seeed_b601_rs_follower \
     --robot.id=$FOLLOWER_ID \
     --robot.port=$B601_FOLLOWER_PORT \
@@ -396,9 +465,13 @@ for region in "${REGIONS[@]}"; do
   fi
 
   # 非零退出时提示后继续统计，不直接中断（断开机械臂的清理错误很常见，数据通常没问题）
+  _ep_durations "$DATA_DIR" "$BEFORE_EPISODES" &
+  WATCH_PID=$!
   set +e
   eval $RECORD_CMD 2>&1 | tee "$LOG_FILE"
   REGION_EXIT=${PIPESTATUS[0]}
+  kill "$WATCH_PID" 2>/dev/null
+  wait "$WATCH_PID" 2>/dev/null
   set -e
   if [ $REGION_EXIT -ne 0 ]; then
     echo ""
