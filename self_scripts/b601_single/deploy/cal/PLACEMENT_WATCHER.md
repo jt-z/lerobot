@@ -10,7 +10,7 @@
 
 ## 二、机制（都在 `coffee_agent.py` 内）
 
-1. `order_fsm.py` 的 `_do_place_area()` 发 `run` 指令，payload 里带 `watch` 字段：
+1. `order_fsm.py` 的 `_exec_concurrent()` 发 `run` 指令，payload 里带 `watch` 字段：
    ```json
    {
      "op": "run", "prompt": "...place it in cup placement area N...",
@@ -38,7 +38,7 @@
 
 - `EXIT_CODES["place_done"] = 0`；`TRIGGER_OF["place_done"] = "place_gate"`。
 - `_run_worker` 里 `result = sess.reason if sess.reason is not None else ("ok" if replay else "timeout")`。
-- `_do_place_area` 检查 `done.get("result") == "place_done"`。
+- `_exec_concurrent` 检查 `done.get("result") == "place_done"`。
 
 ## 五、可调参数（`Order` 字段 / watch 字段）
 

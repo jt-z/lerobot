@@ -33,7 +33,7 @@ PY=/home/jt/dev/miniforge3/envs/lerobot_b601/bin/python   # lerobot 0.6.2, py3.1
 - `$RT/phase_gate.py` — 阶段注册表 + `PhaseGate.evaluate()`（含 threshold 模式）
 - `$RT/phase_gate_roi.json` — 阶段 ROI/prompt/阈值配置（唯一数据源）
 - `$RT/calibrate_roi.py` — `--pick-roi` 手动框选 / `--list` / `--pos --neg` 评估 / `--apply`
-- `$RT/order_fsm.py` — 订单状态机（`build_stages()` 展开阶段，`validate()` 校验）
+- `$RT/order_fsm.py` — 订单状态机（`build_subtasks()` 展开阶段，`validate()` 校验）
 - `$RT/coffee_agent.py` — 常驻 agent（`phase_gate` op 调 `gate.evaluate()`）
 - `$CAL/capture.sh` — 抓图：`bash capture.sh <阶段> <pos|neg> [张数] [front|top|hand]`
 
@@ -145,7 +145,7 @@ PY
 - `DRINK_PROMPTS` 新增 `hot_water`，`DRINKS` = 5 个（含 hot_water）
 - 删除废弃的 `HOT_WATER_PROMPT` 和 `SELECT_AND_START`
 - `validate()` 改为 `if self.drink not in DRINKS`
-- `build_stages()` 热水分支拆成两步：`SELECT_DRINK(drink_selected)` + `PRESS_START(start_pressed)`（热水无 SET_VOLUME/SET_BEAN）
+- `build_subtasks()` 热水分支拆成两步：`SELECT_DRINK(drink_selected)` + `PRESS_START(start_pressed)`（热水无 SET_VOLUME/SET_BEAN）
 
 ### 6. start_pressed ✅（top，threshold 模式，exclusive 暗参考）
 判定逻辑：按下 Start 后**除当前饮品外其它图标熄灭**，只看 `latte` 图标是否变暗（除非在制作 latte，则退回看其余全部）。
